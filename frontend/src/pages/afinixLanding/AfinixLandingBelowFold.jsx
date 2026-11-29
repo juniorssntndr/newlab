@@ -711,6 +711,36 @@ function WorkWithUsSection({ reduceMotion }) {
     const [isMuted, setIsMuted] = useState(true);
     const [isPlaying, setIsPlaying] = useState(true);
 
+    useEffect(() => {
+        const video = videoRef.current;
+        if (!video) return;
+
+        // Forzar propiedades nativas del DOM para garantizar autoplay sin sonido en Chrome/Safari/Edge
+        video.muted = true;
+        video.defaultMuted = true;
+
+        const attemptPlay = () => {
+            const playPromise = video.play();
+            if (playPromise !== undefined) {
+                playPromise
+                    .then(() => {
+                        setIsPlaying(true);
+                    })
+                    .catch((err) => {
+                        console.warn('Autoplay silenciado prevenido por política del navegador:', err);
+                        setIsPlaying(false);
+                    });
+            }
+        };
+
+        if (video.readyState >= 2) {
+            attemptPlay();
+        } else {
+            video.addEventListener('loadeddata', attemptPlay, { once: true });
+            video.addEventListener('canplay', attemptPlay, { once: true });
+        }
+    }, []);
+
     const handleActivateAudio = () => {
         if (!videoRef.current) return;
         videoRef.current.currentTime = 0;
@@ -809,11 +839,12 @@ function WorkWithUsSection({ reduceMotion }) {
                         ref={videoRef}
                         className="afinix-about-video"
                         src="/videos/afinix-lab-web.mp4"
+                        poster="/images/afinix-landing/afinix-video-poster.jpg"
                         autoPlay
                         loop
                         muted={isMuted}
                         playsInline
-                        preload="metadata"
+                        preload="auto"
                         onPlay={() => setIsPlaying(true)}
                         onPause={() => setIsPlaying(false)}
                     />
