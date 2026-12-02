@@ -151,6 +151,25 @@ export const makeFinanceService = ({ financeRepository }) => ({
             }
         };
     },
+    updateIncomeVoucher: async ({ user, movementId, body }) => {
+        if (!['admin', 'operador', 'socio'].includes(user?.tipo)) {
+            return { ok: false, status: 403, error: 'No autorizado' };
+        }
+
+        const id = Number(movementId);
+        if (!Number.isInteger(id) || id < 1 || id > 2147483647) {
+            return { ok: false, status: 400, error: 'Ingreso inválido' };
+        }
+
+        const income = await financeRepository.updateIncomeVoucher({
+            movementId: id,
+            origin: body.origen,
+            voucherUrl: body.voucher_archivo_url
+        });
+        if (!income) return { ok: false, status: 404, error: 'Ingreso no encontrado' };
+
+        return { ok: true, status: 200, data: income };
+    },
     deleteMovimiento: async ({ user, movementId }) => {
         if (forbiddenForClient(user)) {
             return { ok: false, status: 403, error: 'No autorizado' };

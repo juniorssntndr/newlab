@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'react-hot-toast';
 import { optimizeImageForUpload } from '../../utils/imageOptimizer.js';
 import { uploadSustentoReceipt } from '../../modules/finance/api/financeApi.js';
@@ -10,20 +10,22 @@ export default function ReceiptAttachmentField({
     label = 'Comprobante / Foto del Sustento',
     helpText = 'Sube foto o factura (se comprimirá a WebP para máxima velocidad)',
     disabled = false,
-    onView
+    onView,
+    pasteFromForm = false,
+    onUploadingChange
 }) {
     const fileInputRef = useRef(null);
+    const uploadInProgress = useRef(false);
     const [isUploading, setIsUploading] = useState(false);
 
-    const handleFileChange = async (e) => {
-        const file = e.target.files?.[0];
-        if (!file) return;
-
-        // Reset input value so same file can be re-selected if needed
-        e.target.value = '';
+    const uploadFile = useCallback(async (file) => {
+        if (!file || disabled || uploadInProgress.current) return;
+        const input = fileInputRef.current;
+        uploadInProgress.current = true;
+        setIsUploading(true);
+        onUploadingChange?.(true);
 
         try {
-            setIsUploading(true);
             let fileToUpload = file;
 
             // Compress image if it's an image file
@@ -36,6 +38,7 @@ export default function ReceiptAttachmentField({
             }
 
             const response = await uploadSustentoReceipt({ file: fileToUpload });
+            if (!input.isConnected) return;
             if (response && response.url) {
                 onChange(response.url);
                 toast.success('Comprobante adjuntado con éxito');
@@ -43,11 +46,48 @@ export default function ReceiptAttachmentField({
                 throw new Error('No se recibió la URL del comprobante');
             }
         } catch (err) {
-            console.error('Error al subir comprobante:', err);
-            toast.error(err.message || 'Error al subir la imagen');
+            if (input.isConnected) {
+                console.error('Error al subir comprobante:', err);
+                toast.error(err.message || 'Error al subir la imagen');
+            }
         } finally {
-            setIsUploading(false);
+            uploadInProgress.current = false;
+            if (input.isConnected) {
+                setIsUploading(false);
+                onUploadingChange?.(false);
+            }
         }
+    }, [disabled, onChange, onUploadingChange]);
+
+    useEffect(() => () => {
+        if (uploadInProgress.current) onUploadingChange?.(false);
+    }, [onUploadingChange]);
+
+    useEffect(() => {
+        if (!pasteFromForm || disabled) return;
+        const input = fileInputRef.current;
+        // The dialog also contains the initial focus and the footer actions.
+        const scope = input.closest('[role="dialog"]') ?? input.form;
+        if (!scope) return;
+
+        const handlePaste = (event) => {
+            if (event.defaultPrevented) return;
+            const files = Array.from(event.clipboardData?.files ?? []);
+            const image = files.find((file) => file.type.startsWith('image/'));
+            if (!image) return;
+
+            event.preventDefault();
+            void uploadFile(image);
+        };
+
+        scope.addEventListener('paste', handlePaste);
+        return () => scope.removeEventListener('paste', handlePaste);
+    }, [disabled, pasteFromForm, uploadFile]);
+
+    const handleFileChange = (event) => {
+        const file = event.target.files?.[0];
+        event.target.value = '';
+        void uploadFile(file);
     };
 
     const isPdf = value && (value.toLowerCase().endsWith('.pdf') || value.includes('application/pdf'));
@@ -231,11 +271,13 @@ export default function ReceiptAttachmentField({
                 </button>
             )}
 
-            {helpText && !value && (
+            {((helpText && !value) || pasteFromForm) && (
                 <div style={{ fontSize: '0.7rem', color: 'var(--color-text-secondary, #64748b)', marginTop: '4px', textAlign: 'center' }}>
-                    {helpText}
+                    {helpText && !value && <div>{helpText}</div>}
+                    {pasteFromForm && <div>También puedes pegar una imagen con Ctrl+V.</div>}
                 </div>
             )}
+            {value && isUploading && <div role="status">Subiendo comprobante...</div>}
         </div>
     );
 }

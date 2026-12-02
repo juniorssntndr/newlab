@@ -32,6 +32,7 @@ import ComprobantePrintModal from '../components/billing/ComprobantePrintModal.j
 import CajaCierrePrintSheet from '../components/billing/CajaCierrePrintSheet.jsx';
 import ReceiptAttachmentField from '../components/finance/ReceiptAttachmentField.jsx';
 import ReceiptPreviewModal from '../components/finance/ReceiptPreviewModal.jsx';
+import IncomeVoucherModal from '../components/finance/IncomeVoucherModal.jsx';
 import { downloadFinancialHtmlReport } from '../utils/financialHtmlReportGenerator.js';
 import { generateReceiptHash } from '../utils/sunatReceipt.js';
 import { CATEGORIA_GASTO_LABELS, formatCategoriaGasto } from '../constants/financeCategories.js';
@@ -215,7 +216,32 @@ const GASTO_SIN_SUSTENTO_OPCIONES = [
     { id: 'otro', label: 'Otro gasto menor', icon: 'bi-pencil-square', hint: 'Especificar motivo del gasto' }
 ];
 
-const MovementFormFields = ({ form, setForm, categoryOptions, defaultCategory, mode = 'create', hideTipoToggle = false, hideFondoToggle = false, onViewReceipt }) => {
+const IncomeVoucherActions = ({ movement, onEdit, onView }) => {
+    const voucherUrl = movement.voucher_archivo_url;
+    return (
+        <div className="expenses-action-row">
+            {voucherUrl && (
+                <button type="button" className="btn btn-ghost btn-xs" onClick={() => onView(voucherUrl, movement)}>
+                    <i className="bi bi-image" aria-hidden="true"></i> Ver voucher
+                </button>
+            )}
+            <button
+                type="button"
+                className="btn btn-ghost btn-xs"
+                onClick={() => onEdit(movement)}
+                aria-label={voucherUrl ? 'Editar voucher del ingreso' : 'Adjuntar foto al ingreso'}
+            >
+                <i className={`bi ${voucherUrl ? 'bi-pencil' : 'bi-camera'}`} aria-hidden="true"></i>
+                {voucherUrl ? ' Editar voucher' : ' + Foto'}
+            </button>
+        </div>
+    );
+};
+
+const MovementFormFields = ({ form, setForm, categoryOptions, defaultCategory, mode = 'create', hideTipoToggle = false, hideFondoToggle = false, onViewReceipt, onReceiptUploadingChange, saving = false }) => {
+    const setReceiptUrl = useCallback((url) => {
+        setForm((prev) => ({ ...prev, sustento_archivo_url: url }));
+    }, [setForm]);
     const isIngreso = form.tipo === 'ingreso';
     const amountInputId = `${mode}-movement-amount`;
     const dateInputId = `${mode}-movement-date`;
@@ -429,8 +455,11 @@ const MovementFormFields = ({ form, setForm, categoryOptions, defaultCategory, m
                         <div style={{ marginTop: '10px' }}>
                             <ReceiptAttachmentField
                                 value={form.sustento_archivo_url}
-                                onChange={(url) => setForm((prev) => ({ ...prev, sustento_archivo_url: url }))}
+                                onChange={setReceiptUrl}
                                 onView={onViewReceipt}
+                                pasteFromForm
+                                disabled={saving}
+                                onUploadingChange={onReceiptUploadingChange}
                             />
                         </div>
                     </div>
@@ -511,10 +540,13 @@ const MovementFormFields = ({ form, setForm, categoryOptions, defaultCategory, m
                     <div className="form-group expense-form-grid-span">
                         <ReceiptAttachmentField
                             value={form.sustento_archivo_url}
-                            onChange={(url) => setForm((prev) => ({ ...prev, sustento_archivo_url: url }))}
+                            onChange={setReceiptUrl}
                             label="Voucher / Comprobante de Pago (Opcional)"
                             helpText="Adjunta la captura del Yape, transferencia o recibo firmado"
                             onView={onViewReceipt}
+                            pasteFromForm
+                            disabled={saving}
+                            onUploadingChange={onReceiptUploadingChange}
                         />
                     </div>
                 )}
@@ -827,6 +859,7 @@ const CajaGastos = () => {
     const [bitacoraScope, setBitacoraScope] = useState('turno'); // 'turno' | 'dia' | 'todos'
     const [modalOpen, setModalOpen] = useState(false);
     const [editingMovement, setEditingMovement] = useState(null);
+    const [incomeVoucherMovement, setIncomeVoucherMovement] = useState(null);
 
     // Visor digital de comprobantes y fotos de sustento
     const [receiptModalState, setReceiptModalState] = useState({ open: false, url: '', movement: null });
@@ -1065,6 +1098,12 @@ const CajaGastos = () => {
 
     const [createForm, setCreateForm] = useState(() => createDefaultForm(defaultCategory, { tipo: 'ingreso' }));
     const [editForm, setEditForm] = useState(() => createDefaultForm(defaultCategory));
+    const [gastoReceiptUploading, setGastoReceiptUploading] = useState(false);
+    const [editReceiptUploading, setEditReceiptUploading] = useState(false);
+    const [incomeReceiptUploading, setIncomeReceiptUploading] = useState(false);
+    const setIncomeReceiptUrl = useCallback((url) => {
+        setCreateForm((prev) => ({ ...prev, sustento_archivo_url: url }));
+    }, []);
     const [gastoForm, setGastoForm] = useState(() =>
         createDefaultForm(defaultCategory, { tipo: 'egreso', tipo_fondo: 'caja' })
     );
@@ -1443,6 +1482,7 @@ const CajaGastos = () => {
 
     const handleUpdateMovimiento = async (event) => {
         event.preventDefault();
+        if (editReceiptUploading) return;
         if (!editingMovement || !validateForm(editForm)) return;
 
         try {
@@ -1808,6 +1848,7 @@ const CajaGastos = () => {
 
     const handleRegisterOrderPayment = async (e) => {
         if (e && e.preventDefault) e.preventDefault();
+        if (incomeReceiptUploading) return;
         if (!activeSession) {
             toast.error('Debes abrir la caja antes de registrar cobros o movimientos.');
             setAperturaModalOpen(true);
@@ -1994,10 +2035,7 @@ const CajaGastos = () => {
                     beneficiario: clientName,
                     descripcion: descripcionConsolidada,
                     sustento_archivo_url: createForm.sustento_archivo_url?.trim() || null,
-                    comprobante: {
-                        ...comprobanteInfo,
-                        pdfUrl: comprobanteInfo.pdfUrl || createForm.sustento_archivo_url?.trim() || null
-                    }
+                    comprobante: comprobanteInfo
                 }
             });
 
@@ -2105,6 +2143,7 @@ const CajaGastos = () => {
 
     const handleCreateGasto = async (e) => {
         e.preventDefault();
+        if (gastoReceiptUploading) return;
         if (!activeSession) {
             toast.error('Debes abrir la caja antes de registrar gastos.');
             setAperturaModalOpen(true);
@@ -2573,10 +2612,13 @@ const CajaGastos = () => {
                                         <div style={{ marginTop: '10px' }}>
                                             <ReceiptAttachmentField
                                                 value={createForm.sustento_archivo_url}
-                                                onChange={(url) => setCreateForm(prev => ({ ...prev, sustento_archivo_url: url }))}
+                                                onChange={setIncomeReceiptUrl}
                                                 label="Voucher o Foto de Comprobante (Opcional)"
                                                 helpText="Adjunta captura de Yape, transferencia o recibo"
                                                 onView={(url) => openReceiptModal(url, { beneficiario: ticketRazonSocial || 'Cliente', monto: totalCobrar, tipo: 'ingreso' })}
+                                                pasteFromForm
+                                                disabled={isSubmittingCobro}
+                                                onUploadingChange={setIncomeReceiptUploading}
                                             />
                                         </div>
                                     </div>
@@ -2792,7 +2834,7 @@ const CajaGastos = () => {
                                     <button
                                         type="submit"
                                         className="btn btn-primary expenses-submit-btn"
-                                        disabled={isSubmittingCobro || registerConsolidatedPaymentMutation.isPending || createInvoiceMutation.isPending || registerPaymentMutation.isPending || selectedOrdersForPayment.length === 0}
+                                        disabled={incomeReceiptUploading || isSubmittingCobro || registerConsolidatedPaymentMutation.isPending || createInvoiceMutation.isPending || registerPaymentMutation.isPending || selectedOrdersForPayment.length === 0}
                                     >
                                         <i className="bi bi-check-circle" aria-hidden="true" style={{ marginRight: '6px' }}></i>
                                         {(isSubmittingCobro || registerConsolidatedPaymentMutation.isPending || createInvoiceMutation.isPending || registerPaymentMutation.isPending)
@@ -3158,13 +3200,15 @@ const CajaGastos = () => {
                                 hideTipoToggle
                                 hideFondoToggle
                                 onViewReceipt={openReceiptModal}
+                                onReceiptUploadingChange={setGastoReceiptUploading}
+                                saving={creatingMovimiento}
                             />
 
                             <div className="expenses-form-footer" style={{ marginTop: 'var(--space-4)' }}>
                                 <button
                                     type="submit"
                                     className="btn btn-primary expenses-submit-btn"
-                                    disabled={createMovementMutation.isPending}
+                                    disabled={creatingMovimiento || gastoReceiptUploading}
                                     style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}
                                 >
                                     <i className="bi bi-plus-circle-fill" aria-hidden="true"></i>
@@ -4093,6 +4137,13 @@ const CajaGastos = () => {
                                                                     <i className="bi bi-camera"></i> + Foto
                                                                 </button>
                                                             ))}
+                                                            {isIngreso && (
+                                                                <IncomeVoucherActions
+                                                                    movement={movimiento}
+                                                                    onEdit={setIncomeVoucherMovement}
+                                                                    onView={openReceiptModal}
+                                                                />
+                                                            )}
                                                         </div>
                                                     </td>
                                                     <td style={{ textAlign: 'right' }}>
@@ -4677,6 +4728,10 @@ const CajaGastos = () => {
             </div>
             )}
 
+            {incomeVoucherMovement && (
+                <IncomeVoucherModal movement={incomeVoucherMovement} onClose={() => setIncomeVoucherMovement(null)} />
+            )}
+
             {/* Modal Editar Movimiento */}
             <Modal
                 open={modalOpen}
@@ -4696,7 +4751,7 @@ const CajaGastos = () => {
                             type="button"
                             className="btn btn-primary"
                             onClick={handleUpdateMovimiento}
-                            disabled={updatingMovimiento}
+                            disabled={updatingMovimiento || editReceiptUploading}
                         >
                             {updatingMovimiento ? 'Guardando...' : 'Guardar cambios'}
                         </button>
@@ -4711,6 +4766,8 @@ const CajaGastos = () => {
                         defaultCategory={defaultCategory}
                         mode="edit"
                         onViewReceipt={openReceiptModal}
+                        onReceiptUploadingChange={setEditReceiptUploading}
+                        saving={updatingMovimiento}
                     />
                 </form>
             </Modal>
@@ -5831,17 +5888,17 @@ const CajaGastos = () => {
                                                                             +{formatCurrency(m.monto)}
                                                                         </td>
                                                                         <td style={{ textAlign: 'center' }}>
-                                                                            <button
-                                                                                type="button"
-                                                                                className="btn btn-ghost btn-xs btn-icon"
-                                                                                onClick={() => {
+                                                                            <IncomeVoucherActions
+                                                                                movement={m}
+                                                                                onEdit={(movement) => {
                                                                                     setReporteModalOpen(false);
-                                                                                    openEditModal(m);
+                                                                                    setIncomeVoucherMovement(movement);
                                                                                 }}
-                                                                                title="Editar o adjuntar comprobante"
-                                                                            >
-                                                                                <i className="bi bi-pencil"></i>
-                                                                            </button>
+                                                                                onView={(url, movement) => {
+                                                                                    setReporteModalOpen(false);
+                                                                                    openReceiptModal(url, movement);
+                                                                                }}
+                                                                            />
                                                                         </td>
                                                                     </tr>
                                                                 );

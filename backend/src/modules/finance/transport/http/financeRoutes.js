@@ -2,7 +2,7 @@ import { Router } from 'express';
 import multer from 'multer';
 import { authenticateToken, requireRole } from '../../../../middleware/auth.js';
 import { validateBody } from '../../../../middleware/validate.js';
-import { createMovimientoFinancieroSchema, createPagoSchema, updateMovimientoFinancieroSchema } from '../../../../validation/schemas.js';
+import { createMovimientoFinancieroSchema, createPagoSchema, updateIncomeVoucherSchema, updateMovimientoFinancieroSchema } from '../../../../validation/schemas.js';
 
 const receiptUpload = multer({
     storage: multer.memoryStorage(),
@@ -28,6 +28,7 @@ export const makeFinanceRoutes = ({ financeController }) => {
     router.post('/upload-sustento', labCashier, receiptUpload.single('archivo'), financeController.uploadSustento);
     router.post('/movimientos', labCashier, validateBody(createMovimientoFinancieroSchema), financeController.createMovimiento);
     router.put('/movimientos/:movimientoId', labCashier, validateBody(updateMovimientoFinancieroSchema), financeController.updateMovimiento);
+    router.patch('/movimientos/:movimientoId/voucher', labCashier, validateBody(updateIncomeVoucherSchema), financeController.updateIncomeVoucher);
     router.delete('/movimientos/:movimientoId', labCashier, financeController.deleteMovimiento);
     // Rutas estáticas antes de /:id para que Express no capture "estado-cuenta" o "saldos-favor" como id.
     router.get('/estado-cuenta/:clinica_id', labCashier, financeController.getEstadoCuentaByClinica);

@@ -77,6 +77,7 @@ const NuevoPedido = () => {
     const navigate = useNavigate();
     const [searchParams] = useSearchParams();
     const isClient = isClientRole(user);
+    const canSetAgreedPrice = ['admin', 'socio', 'operador'].includes(user?.tipo);
     const preselectProductId = searchParams.get('productoId');
     const warmCatalog = peekVisibleCatalog();
     const startsOnProductPicker = !preselectProductId;
@@ -163,6 +164,7 @@ const NuevoPedido = () => {
     const [validatingCoupon, setValidatingCoupon] = useState(false);
     const [couponError, setCouponError] = useState('');
     const [couponEditorOpen, setCouponEditorOpen] = useState(() => Boolean(incomingCoupon));
+    const [agreedPriceDraft, setAgreedPriceDraft] = useState(null);
     const couponRemoveRef = useRef(null);
     const couponInputRef = useRef(null);
     const couponToggleRef = useRef(null);
@@ -228,12 +230,18 @@ const NuevoPedido = () => {
         return Number((baseProductTotal + expressSurchargeTotal).toFixed(2));
     }, [baseProductTotal, expressSurchargeTotal]);
 
-    const displayTotal = useMemo(() => {
-        return Math.max(0, Number((baseProductTotal - discountAmount + expressSurchargeTotal).toFixed(2)));
-    }, [baseProductTotal, discountAmount, expressSurchargeTotal]);
+    const editingAgreedPrice = canSetAgreedPrice && agreedPriceDraft?.itemId === selectedItemId;
+    const agreedPriceText = editingAgreedPrice ? agreedPriceDraft.amount : '';
+    const agreedUnitPrice = Number(agreedPriceText.trim().replace(',', '.'));
+    const agreedPriceValid = /^\d+(?:[.,]\d{1,2})?$/.test(agreedPriceText.trim())
+        && agreedUnitPrice > 0 && agreedUnitPrice <= 100000;
+    const billableUnits = items.reduce((count, item) => count + item.cantidad, 0);
+    const displayTotal = editingAgreedPrice && agreedPriceValid
+        ? Math.round(agreedUnitPrice * billableUnits * 100) / 100
+        : Math.max(0, Number((baseProductTotal - discountAmount + expressSurchargeTotal).toFixed(2)));
 
     const handleApplyCoupon = async () => {
-        if (!couponInput.trim() || couponRequestRef.current) return;
+        if (editingAgreedPrice || !couponInput.trim() || couponRequestRef.current) return;
         couponRequestRef.current = true;
         setValidatingCoupon(true);
         setCouponError('');
@@ -596,6 +604,10 @@ const NuevoPedido = () => {
     };
 
     const handleSubmit = async () => {
+        if (editingAgreedPrice && !agreedPriceValid) {
+            setError('Ingresa un precio acordado válido con hasta dos decimales.');
+            return;
+        }
         if (!form.clinica_id || !form.paciente_nombre || !form.fecha_entrega || items.length === 0) {
             setError('Completa clínica, paciente, fecha de entrega y al menos un producto.');
             return;
@@ -619,7 +631,9 @@ const NuevoPedido = () => {
             const pedido = await createOrderMutation.mutateAsync({
                 ...form,
                 observaciones,
-                descuento_codigo: appliedCoupon ? appliedCoupon.codigo : null,
+                es_urgente: isExpressOrder,
+                descuento_codigo: editingAgreedPrice ? null : appliedCoupon?.codigo ?? null,
+                ...(editingAgreedPrice && { precio_unitario_acordado: agreedUnitPrice }),
                 items: items.map((item) => {
                     const baseUnit = Number(item.precio_unitario || item.precio_base || 0);
                     return {
@@ -1096,7 +1110,7 @@ const NuevoPedido = () => {
                                                 Total a Pagar
                                             </span>
 
-                                            {appliedCoupon ? (
+                                            {editingAgreedPrice ? null : appliedCoupon ? (
                                                 <div className="order-confirm-coupon-applied-chip">
                                                     <i className="bi bi-tag-fill" aria-hidden="true"></i>
                                                     <span className="order-confirm-coupon-code">{appliedCoupon.codigo}</span>
@@ -1146,10 +1160,10 @@ const NuevoPedido = () => {
 
                                         <div className="order-confirm-price-row">
                                             <div className="order-confirm-price">
-                                                <strong className="order-wizard-confirm-total-value">
-                                                    S/. {displayTotal.toFixed(2)}
+                                                <strong className="order-wizard-confirm-total-value" aria-live={editingAgreedPrice ? 'polite' : undefined}>
+                                                    {editingAgreedPrice && !agreedPriceValid ? '—' : `S/. ${displayTotal.toFixed(2)}`}
                                                 </strong>
-                                                {appliedCoupon ? (
+                                                {appliedCoupon || editingAgreedPrice ? (
                                                     <del className="order-confirm-original-price">
                                                         S/. {baseOrderTotal.toFixed(2)}
                                                     </del>
@@ -1162,7 +1176,7 @@ const NuevoPedido = () => {
                                             ) : null}
                                         </div>
 
-                                        {!appliedCoupon && couponEditorOpen ? (
+                                        {!editingAgreedPrice && !appliedCoupon && couponEditorOpen ? (
                                             <div id="order-confirm-coupon-editor" className="order-confirm-coupon-editor">
                                                 <div className="order-confirm-coupon-controls">
                                                     <input
@@ -1205,6 +1219,48 @@ const NuevoPedido = () => {
                                                 ) : null}
                                             </div>
                                         ) : null}
+
+                                        {canSetAgreedPrice && selectedItem && !appliedCoupon && (
+                                            <div className="order-confirm-coupon-editor">
+                                                <button
+                                                    type="button"
+                                                    className="order-confirm-coupon-action order-confirm-coupon-action--sm"
+                                                    aria-expanded={editingAgreedPrice}
+                                                    aria-controls={editingAgreedPrice ? 'order-agreed-price-editor' : undefined}
+                                                    disabled={saving || validatingCoupon}
+                                                    onClick={() => {
+                                                        setAgreedPriceDraft(editingAgreedPrice ? null : {
+                                                            itemId: selectedItemId,
+                                                            amount: (billableUnits ? baseOrderTotal / billableUnits : productPrice).toFixed(2)
+                                                        });
+                                                        setCouponEditorOpen(false);
+                                                    }}
+                                                >
+                                                    <i className="bi bi-pencil" aria-hidden="true"></i>
+                                                    {editingAgreedPrice ? 'Usar precio de catálogo' : 'Editar precio de este pedido'}
+                                                </button>
+                                                {editingAgreedPrice && (
+                                                    <div id="order-agreed-price-editor" className="form-group">
+                                                        <label className="form-label" htmlFor="order-agreed-unit-price">Precio final acordado por unidad (S/)</label>
+                                                        <input
+                                                            id="order-agreed-unit-price"
+                                                            className="form-input"
+                                                            type="text"
+                                                            inputMode="decimal"
+                                                            value={agreedPriceText}
+                                                            aria-describedby="order-agreed-unit-help"
+                                                            aria-invalid={!agreedPriceValid}
+                                                            disabled={saving}
+                                                            onChange={(event) => setAgreedPriceDraft({ itemId: selectedItemId, amount: event.target.value })}
+                                                        />
+                                                        <small id="order-agreed-unit-help">
+                                                            {billableUnits} {billableUnits === 1 ? 'unidad facturable' : 'unidades facturables'}. El precio incluye cualquier recargo y se aplica solo a este pedido, sin cupón.
+                                                            {!agreedPriceValid && ' Ingresa un monto mayor que cero, hasta S/ 100 000 y con máximo dos decimales.'}
+                                                        </small>
+                                                    </div>
+                                                )}
+                                            </div>
+                                        )}
                                     </div>
                                 </div>
 
@@ -1230,7 +1286,7 @@ const NuevoPedido = () => {
                                 type="button"
                                 className="btn btn-primary order-wizard-confirm-cta"
                                 onClick={handleSubmit}
-                                disabled={saving || !intakeMode}
+                                disabled={saving || !intakeMode || (editingAgreedPrice && !agreedPriceValid)}
                             >
                                 {saving ? 'Creando...' : 'Crear pedido'}
                             </button>

@@ -254,7 +254,9 @@ export const makeOrderPgRepository = ({ pool }) => ({
                 }
                 return sum + (bp * q);
             }, 0);
-            const totalExpress = isExpress ? Math.round(totalBase * 0.25 * 100) / 100 : 0;
+            const totalExpress = isExpress && orderInput.precio_unitario_acordado === undefined
+                ? Math.round(totalBase * 0.25 * 100) / 100
+                : 0;
 
             let appliedDiscount = null;
             let appliedDiscountMonto = 0.00;

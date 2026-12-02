@@ -139,7 +139,7 @@ export const buildFinancialHtmlReport = ({
             categoria: (m.categoria_gasto || '').replace(/_/g, ' '),
             comprobante: m.sustento_numero || (m.origen === 'pago_pedido' ? `NV-${String(m.id).padStart(6, '0')}` : 'Sin comprobante'),
             comprobante_tipo: m.sustento_comprobante_tipo,
-            archivo_url: m.sustento_archivo_url ? resolveImageUrl(m.sustento_archivo_url) : null
+            archivo_url: resolveImageUrl(m.voucher_archivo_url || m.sustento_archivo_url) || null
         }))
     });
 
@@ -851,7 +851,7 @@ export const buildFinancialHtmlReport = ({
                                         const montoNum = parseFloat(m.monto || 0);
                                         const horaStr = m.created_at ? new Date(m.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—';
                                         const compLabel = m.sustento_numero || (m.origen === 'pago_pedido' ? `NV-${String(m.id).padStart(6, '0')}` : 'Sin sustento');
-                                        const voucherUrl = m.sustento_archivo_url ? resolveImageUrl(m.sustento_archivo_url) : null;
+                                        const voucherUrl = resolveImageUrl(m.voucher_archivo_url || m.sustento_archivo_url);
                                         const searchContent = `${m.beneficiario || ''} ${m.descripcion || ''} ${m.categoria_gasto || ''} ${compLabel}`.toLowerCase();
 
                                         return `

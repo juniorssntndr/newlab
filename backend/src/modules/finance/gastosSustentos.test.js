@@ -1,6 +1,40 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createMovimientoFinancieroSchema } from '../../validation/schemas.js';
+import { createMovimientoFinancieroSchema, updateIncomeVoucherSchema } from '../../validation/schemas.js';
+import { makeFinanceService } from './application/services/financeService.js';
+import { makeFinancePgRepository } from './infrastructure/repositories/financePgRepository.js';
+
+test('Actualiza el voucher de un ingreso en la tabla de su origen', async () => {
+    const queries = [];
+    const pool = { query: async (sql, params) => {
+        queries.push({ sql, params });
+        return { rows: [{ id: 42, voucher_archivo_url: params[1] }] };
+    } };
+    const service = makeFinanceService({ financeRepository: makeFinancePgRepository({ pool }) });
+    const voucher = '/uploads/sustento-1732190000-voucher.webp';
+    const update = (tipo, movementId, body) => service.updateIncomeVoucher({ user: { tipo }, movementId, body });
+
+    assert.equal(updateIncomeVoucherSchema.safeParse({ origen: 'otro', voucher_archivo_url: voucher }).success, false);
+    assert.equal(updateIncomeVoucherSchema.safeParse({ origen: 'movimiento', voucher_archivo_url: 'javascript:alert(1)' }).success, false);
+    assert.equal(updateIncomeVoucherSchema.safeParse({ origen: 'movimiento', voucher_archivo_url: '/uploads/sustento-malicioso.html' }).success, false);
+    assert.equal(updateIncomeVoucherSchema.safeParse({
+        origen: 'pago_pedido',
+        voucher_archivo_url: 'https://proyecto.supabase.co/storage/v1/object/public/uploads/sustentos/sustento-1732190000-voucher.pdf'
+    }).success, true);
+    const body = updateIncomeVoucherSchema.parse({ origen: 'movimiento', voucher_archivo_url: voucher });
+    assert.equal((await update('cliente', '42', body)).status, 403);
+    assert.equal((await update('operador', 'incorrecto', body)).status, 400);
+    assert.equal(queries.length, 0);
+
+    assert.equal((await update('operador', '42', body)).data.voucher_archivo_url, voucher);
+    assert.match(queries[0].sql, /UPDATE nl_fin_movimientos\s+SET voucher_archivo_url = \$2\s+WHERE id = \$1 AND tipo = 'ingreso'/);
+    assert.equal((await update('socio', '42', { ...body, origen: 'pago_pedido' })).status, 200);
+    assert.match(queries[1].sql, /UPDATE nl_pagos\s+SET voucher_archivo_url = \$2\s+WHERE id = \$1 AND movimiento_id IS NULL/);
+    assert.deepEqual(queries.map(({ params }) => params), [[42, voucher], [42, voucher]]);
+
+    pool.query = async () => ({ rows: [] });
+    assert.equal((await update('admin', '42', body)).status, 404);
+});
 
 test('Gastos y Sustentos: Permite gasto con sustento fiscal válido', () => {
     const payload = {

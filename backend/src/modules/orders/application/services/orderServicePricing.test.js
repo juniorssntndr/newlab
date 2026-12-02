@@ -1,6 +1,71 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { makeOrderService } from './orderService.js';
+import { makeOrderPgRepository } from '../../infrastructure/repositories/orderPgRepository.js';
+import { createPedidoSchema } from '../../../../validation/schemas.js';
+
+test('Persiste el precio acordado solo para el equipo, sin sumar otro recargo', async () => {
+    const writes = [];
+    const pool = {
+        query: async () => ({ rows: [{ id: 42 }] }),
+        connect: async () => ({
+            async query(sql, params) {
+                if (params) writes.push({ sql, params });
+                return { rows: [{ id: 42, codigo: 'NL-00042' }] };
+            },
+            release() {}
+        })
+    };
+    const service = makeOrderService({
+        pool,
+        orderRepository: {
+            ...makeOrderPgRepository({ pool }),
+            async addTimelineEntry() {},
+            async getActiveLabUsers() { return []; }
+        }
+    });
+    const body = createPedidoSchema.parse({
+        clinica_id: 5,
+        paciente_nombre: 'Ana García Pérez',
+        fecha_entrega: '2026-12-07',
+        es_urgente: true,
+        precio_unitario_acordado: 87.53,
+        items: [{
+            producto_id: 10,
+            cantidad: 2,
+            precio_unitario: 125,
+            piezas_dentales: ['11', '21'],
+            material: 'Zirconia Monolítica',
+            color_vita: 'A2'
+        }]
+    });
+
+    assert.equal(body.precio_unitario_acordado, 87.53);
+    assert.equal(body.es_urgente, true);
+    for (const price of [-1, 0, 1.234, '87.53', null]) {
+        assert.equal(createPedidoSchema.safeParse({ ...body, precio_unitario_acordado: price }).success, false);
+    }
+    for (const tipo of ['cliente', 'tecnico', 'visitador', 'otro']) {
+        const rejected = await service.createOrder({ user: { tipo, clinica_id: 5 }, actorUserId: 7, body });
+        assert.equal(rejected.type, 'FORBIDDEN');
+    }
+    for (const couponField of ['descuento_codigo', 'discountCode']) {
+        const conflict = await service.createOrder({
+            user: { tipo: 'operador' }, actorUserId: 7, body: { ...body, [couponField]: 'PROMO10' }
+        });
+        assert.equal(conflict.type, 'BAD_REQUEST');
+    }
+    assert.deepEqual(writes, []);
+
+    for (const tipo of ['admin', 'socio', 'operador']) {
+        const result = await service.createOrder({ user: { tipo }, actorUserId: 7, body });
+        assert.equal(result.ok, true);
+        assert.deepEqual(result.data.totals, { total: 175.06, subtotal: 148.36, igv: 26.7 });
+        assert.equal(result.meta.precio_unitario_acordado, 87.53);
+        assert.deepEqual(writes.at(-2).params.slice(9, 12), [148.36, 26.7, 175.06]);
+        assert.deepEqual(writes.at(-1).params.slice(-3), [2, 87.53, 175.06]);
+    }
+});
 
 test('orderService: createOrder handles express (+25%) and coupon discount strictly on base', async () => {
     let capturedCreateInput = null;
@@ -77,13 +142,13 @@ test('orderService: createOrder handles express (+25%) and coupon discount stric
             paciente_nombre: 'Juan Perez',
             fecha_entrega: '2026-11-05',
             items: [
-                { producto_id: 10, cantidad: 2 }
+                { producto_id: 10, cantidad: 2, precio_unitario: 1 }
             ]
         }
     });
 
     assert.equal(resRegular.ok, true);
-    assert.equal(resRegular.data.totals.total, 200.00);
+    assert.equal(resRegular.data.totals.total, 200.00, 'El portal utiliza el precio del catálogo aunque envíe otro');
     assert.equal(resRegular.data.totals.subtotal, 169.49);
     assert.equal(resRegular.data.totals.igv, 30.51);
     assert.equal(resRegular.data.totals.subtotal + resRegular.data.totals.igv, 200.00);

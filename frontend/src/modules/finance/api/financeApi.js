@@ -166,6 +166,12 @@ export const createFinanceMovement = ({ payload, headers }) => apiClient('/finan
     body: payload
 });
 
+export const updateIncomeVoucher = ({ movementId, payload, headers }) => apiClient(`/finanzas/movimientos/${movementId}/voucher`, {
+    method: 'PATCH',
+    headers,
+    body: payload
+});
+
 export const updateFinanceMovement = ({ movementId, payload, headers }) => apiClient(`/finanzas/movimientos/${movementId}`, {
     method: 'PUT',
     headers,

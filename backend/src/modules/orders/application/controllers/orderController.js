@@ -135,7 +135,8 @@ export const makeOrderController = ({ orderService }) => ({
                     metadata: {
                         clinica_id: result.meta.clinica_id,
                         paciente_nombre: result.meta.paciente_nombre,
-                        total: result.meta.total
+                        total: result.meta.total,
+                        precio_unitario_acordado: result.meta.precio_unitario_acordado
                     }
                 });
             }

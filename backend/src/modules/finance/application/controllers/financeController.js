@@ -118,6 +118,28 @@ export const makeFinanceController = ({ financeService }) => ({
             next(error);
         }
     },
+    updateIncomeVoucher: async (req, res, next) => {
+        try {
+            const result = await financeService.updateIncomeVoucher({
+                user: req.user,
+                movementId: req.params.movimientoId,
+                body: req.body
+            });
+
+            if (result.ok) {
+                await writeAuditEvent(req, {
+                    entidad: req.body.origen === 'pago_pedido' ? 'pago' : 'movimiento_financiero',
+                    entidadId: result.data.id,
+                    accion: 'ingreso_voucher_updated',
+                    descripcion: req.body.voucher_archivo_url ? 'Voucher de ingreso actualizado' : 'Voucher de ingreso retirado'
+                });
+            }
+
+            return sendServiceResult(res, result);
+        } catch (error) {
+            next(error);
+        }
+    },
     deleteMovimiento: async (req, res, next) => {
         try {
             const result = await financeService.deleteMovimiento({

@@ -146,6 +146,17 @@ export const makeOrderService = ({ orderRepository, repeatRepository, pool, shor
     },
     createOrder: async ({ user, actorUserId, body }) => {
         let { clinica_id, paciente_nombre, fecha_entrega, items, discountCode, descuento_codigo } = body || {};
+        const agreedUnitPrice = body?.precio_unitario_acordado;
+        const hasAgreedPrice = agreedUnitPrice !== undefined;
+        const canSetAgreedPrice = ['admin', 'socio', 'operador'].includes(user?.tipo);
+        const effectiveDiscountCode = descuento_codigo || discountCode || null;
+
+        if (hasAgreedPrice && !canSetAgreedPrice) {
+            return { ok: false, type: 'FORBIDDEN', error: 'Solo el equipo autorizado puede acordar el precio de un pedido' };
+        }
+        if (hasAgreedPrice && effectiveDiscountCode) {
+            return { ok: false, type: 'BAD_REQUEST', error: 'Elige un precio acordado o un cupón para este pedido' };
+        }
 
         if (user?.tipo === 'cliente') {
             if (!user.clinica_id) {
@@ -185,25 +196,25 @@ export const makeOrderService = ({ orderRepository, repeatRepository, pool, shor
 
         const isExpress = Boolean(body?.es_urgente || body?.es_express || items?.some(it => it.es_urgente || it.es_express));
 
-        if (user?.tipo === 'cliente' && pool) {
-            const firstItem = items[0];
-            if (firstItem?.producto_id) {
-                const prodRes = await pool.query('SELECT id, precio_base FROM nl_productos WHERE id = $1', [firstItem.producto_id]);
-                if (prodRes.rows.length > 0) {
-                    const officialBasePrice = Number(prodRes.rows[0].precio_base) || 0;
-                    items = items.map(it => ({
-                        ...it,
-                        es_urgente: isExpress,
-                        precio_base: officialBasePrice,
-                        precio_unitario: isExpress
-                            ? Math.round(officialBasePrice * 1.25 * 100) / 100
-                            : officialBasePrice
-                    }));
-                }
-            }
+        if ((hasAgreedPrice || !canSetAgreedPrice) && items.some((item) => !item.producto_id)) {
+            return { ok: false, type: 'BAD_REQUEST', error: 'Selecciona un producto del catálogo' };
         }
 
-        const effectiveDiscountCode = descuento_codigo || discountCode || null;
+        if (hasAgreedPrice) {
+            items = items.map((item) => ({ ...item, precio_base: agreedUnitPrice, precio_unitario: agreedUnitPrice }));
+        } else if (!canSetAgreedPrice) {
+            const prodRes = await pool.query('SELECT id, precio_base FROM nl_productos WHERE id = $1', [items[0].producto_id]);
+            if (prodRes.rows.length === 0) {
+                return { ok: false, type: 'BAD_REQUEST', error: 'El producto seleccionado no está en el catálogo' };
+            }
+            const officialBasePrice = Number(prodRes.rows[0].precio_base) || 0;
+            items = items.map((item) => ({
+                ...item,
+                es_urgente: isExpress,
+                precio_base: officialBasePrice,
+                precio_unitario: isExpress ? Math.round(officialBasePrice * 1.25 * 100) / 100 : officialBasePrice
+            }));
+        }
 
         // Canonical pricing calculation
         const totalBase = items.reduce((sum, it) => {
@@ -211,7 +222,7 @@ export const makeOrderService = ({ orderRepository, repeatRepository, pool, shor
             const bp = Number(it.precio_base) || (isExpress ? Number(it.precio_unitario) / 1.25 : Number(it.precio_unitario)) || 0;
             return sum + (bp * q);
         }, 0);
-        const totalExpress = isExpress ? Math.round(totalBase * 0.25 * 100) / 100 : 0;
+        const totalExpress = isExpress && !hasAgreedPrice ? Math.round(totalBase * 0.25 * 100) / 100 : 0;
         const initialTotal = Math.round((totalBase + totalExpress) * 100) / 100;
         const { total, subtotal, igv } = splitTotalIntoTax(initialTotal);
 
@@ -246,6 +257,7 @@ export const makeOrderService = ({ orderRepository, repeatRepository, pool, shor
             },
             meta: {
                 total: created.totals?.total ?? total,
+                precio_unitario_acordado: agreedUnitPrice,
                 clinica_id,
                 paciente_nombre,
                 codigo: created.pedido.codigo

@@ -40,6 +40,8 @@ export const createPedidoSchema = z.object({
     observaciones: z.string().trim().max(5000).optional().nullable(),
     archivos_urls: z.array(z.string().trim().max(2000)).optional().default([]),
     items: z.array(itemsSchema).min(1, 'El pedido debe contener al menos un producto técnico').max(200),
+    es_urgente: z.boolean().optional(),
+    precio_unitario_acordado: z.number().finite().positive().max(100000).multipleOf(0.01).optional(),
     descuento_codigo: z.string().trim().max(50).optional().nullable(),
     discountCode: z.string().trim().max(50).optional().nullable()
 });
@@ -129,6 +131,14 @@ export const createMovimientoFinancieroSchema = z.object({
 });
 
 export const updateMovimientoFinancieroSchema = createMovimientoFinancieroSchema;
+
+export const updateIncomeVoucherSchema = z.object({
+    origen: z.enum(['movimiento', 'pago_pedido']),
+    voucher_archivo_url: z.string().trim().max(2000).regex(
+        /^(?:\/uploads\/|https?:\/\/[a-z\d.-]+(?::\d+)?\/storage\/v1\/object\/public\/[a-z\d._%-]+\/sustentos\/)sustento-[a-z\d_-]+\.(?:jpe?g|png|webp|gif|avif|bmp|heic|heif|tiff?|pdf)$/i,
+        'Selecciona una imagen o PDF cargado en Caja'
+    ).nullable()
+});
 
 export const registerClientSchema = z.object({
     nombre: z.string().trim().min(2, 'Nombre es requerido').max(180),

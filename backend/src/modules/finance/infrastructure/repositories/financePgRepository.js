@@ -196,6 +196,7 @@ export const makeFinancePgRepository = ({ pool }) => ({
                      m.sustento_emisor_doc,
                      m.sustento_emisor_razon_social,
                      m.sustento_archivo_url,
+                     m.voucher_archivo_url,
                      m.sustento_observacion,
                      m.clinica_id,
                      m.creado_por,
@@ -297,6 +298,7 @@ export const makeFinancePgRepository = ({ pool }) => ({
                      COALESCE(comp.receptor_documento, NULL::text) as sustento_emisor_doc,
                      COALESCE(comp.receptor_razon_social, NULL::text) as sustento_emisor_razon_social,
                      COALESCE(comp.pdf_url, NULL::text) as sustento_archivo_url,
+                     p.voucher_archivo_url,
                      p.notas as sustento_observacion,
                      p.clinica_id,
                      p.creado_por,
@@ -1410,6 +1412,20 @@ export const makeFinancePgRepository = ({ pool }) => ({
             saldos_favor: saldosFavorRes.rows
         };
     },
+    updateIncomeVoucher: async ({ movementId, origin, voucherUrl }) => {
+        const query = origin === 'pago_pedido'
+            ? `UPDATE nl_pagos
+               SET voucher_archivo_url = $2
+               WHERE id = $1 AND movimiento_id IS NULL AND metodo IS DISTINCT FROM 'saldo_favor'
+               RETURNING id, voucher_archivo_url`
+            : `UPDATE nl_fin_movimientos
+               SET voucher_archivo_url = $2
+               WHERE id = $1 AND tipo = 'ingreso'
+               RETURNING id, voucher_archivo_url`;
+        const result = await pool.query(query, [movementId, voucherUrl]);
+        return result.rows[0] ?? null;
+    },
+
     registerConsolidatedPayment: async ({ actorUserId, consolidatedInput }) => {
         const {
             orderPayments = [],
@@ -1467,7 +1483,7 @@ export const makeFinancePgRepository = ({ pool }) => ({
             const sustentoNumero = compObj.numero || consolidatedInput.sustento_numero || `${sustentoSerie}-000000`;
             const emisorDoc = compObj.docIdentidad || consolidatedInput.sustento_emisor_doc || null;
             const emisorRazon = compObj.razonSocial || consolidatedInput.sustento_emisor_razon_social || null;
-            const archivoUrl = compObj.pdfUrl || consolidatedInput.sustento_archivo_url || null;
+            const archivoUrl = compObj.pdfUrl || null;
 
             const movResult = await client.query(
                 `INSERT INTO nl_fin_movimientos (
@@ -1476,14 +1492,14 @@ export const makeFinancePgRepository = ({ pool }) => ({
                     referencia, sustento_tipo, sustento_comprobante_tipo,
                     sustento_serie, sustento_numero, sustento_emisor_doc,
                     sustento_emisor_razon_social, sustento_archivo_url,
-                    sesion_caja_id, creado_por
+                    sesion_caja_id, creado_por, voucher_archivo_url
                 ) VALUES (
                     'ingreso', $1, $2, COALESCE($3::date, CURRENT_DATE), $4,
                     NULL, 'cobro_pedido', $5, $6,
                     $7, $8, $9,
                     $10, $11, $12,
                     $13, $14,
-                    $15, $16
+                    $15, $16, $17
                 ) RETURNING *`,
                 [
                     tipo_fondo,
@@ -1501,7 +1517,8 @@ export const makeFinancePgRepository = ({ pool }) => ({
                     emisorRazon,
                     archivoUrl,
                     sesionCajaId,
-                    actorUserId
+                    actorUserId,
+                    consolidatedInput.sustento_archivo_url || null
                 ]
             );
 
