@@ -707,7 +707,7 @@ const CajaGastos = () => {
                 razon_social: empresaFiscal?.razon_social || 'AFINIX DENTAL LAB S.A.C.',
                 nombre_comercial: empresaFiscal?.nombre_comercial || 'AFINIX Dental Lab',
                 direccion_fiscal: 'Calle Piura 316, Mariano Melgar, Arequipa.',
-                ubigeo: empresaFiscal?.ubigeo || '040126'
+                ubigeo: empresaFiscal?.ubigeo || '040109'
             },
             pedido: {
                 paciente_nombre: null

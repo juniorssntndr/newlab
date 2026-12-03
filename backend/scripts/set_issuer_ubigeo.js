@@ -3,7 +3,7 @@ import pg from 'pg';
 
 dotenv.config();
 
-const UBIGEO = process.argv[2] || '040126';
+const UBIGEO = process.argv[2] || '040109';
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
 
 try {

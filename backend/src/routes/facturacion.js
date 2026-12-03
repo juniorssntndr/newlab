@@ -525,7 +525,7 @@ router.get('/comprobantes/:id/print', async (req, res, next) => {
                 razon_social: row.e_razon_social || 'AFINIX DENTAL LAB S.A.C.',
                 nombre_comercial: row.e_nombre_comercial || 'AFINIX Dental Lab',
                 direccion_fiscal: row.e_direccion_fiscal || 'Calle Piura 316, Mariano Melgar, Arequipa',
-                ubigeo: row.e_ubigeo || '040126',
+                ubigeo: row.e_ubigeo || '040109',
                 entorno: row.e_entorno || 'demo',
             },
             pedido: {

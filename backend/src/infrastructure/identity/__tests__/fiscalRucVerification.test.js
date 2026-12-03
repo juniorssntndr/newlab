@@ -4,7 +4,7 @@ import { isActiveHabidoRuc, verifyFiscalRuc } from '../../../modules/identity/fi
 
 const official = {
     documentNumber: '20616033973', razonSocial: 'AFINIX DENTAL LAB S.A.C.',
-    estado: 'ACTIVO', condicion: 'HABIDO', direccion: 'Calle Piura 316', ubigeo: '040126',
+    estado: 'ACTIVO', condicion: 'HABIDO', direccion: 'Calle Piura 316', ubigeo: '040109',
     departamento: 'AREQUIPA', provincia: 'AREQUIPA', distrito: 'MARIANO MELGAR'
 };
 const client = { numDoc: '20616033973', rznSocial: 'Afinix  Dental Lab S.A.C.', address: { direccion: 'Otra dirección' } };

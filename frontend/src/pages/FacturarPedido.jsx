@@ -117,7 +117,7 @@ export default function FacturarPedido() {
             numDoc: defaultNum,
             rznSocial: primaryOrder.clinica_razon_social || primaryOrder.clinica_nombre || primaryOrder.razon_social || primaryOrder.paciente_nombre || '',
             direccion: primaryOrder.clinica_direccion || primaryOrder.direccion || 'Calle Piura 316, Mariano Melgar, Arequipa',
-            ubigeo: primaryOrder.ubigeo || '040126'
+            ubigeo: primaryOrder.ubigeo || ''
         });
 
         const initialFacturacionItems = pedidosList.flatMap((ped) => {
@@ -716,7 +716,7 @@ export default function FacturarPedido() {
                                     <input
                                         type="text"
                                         className="form-input"
-                                        placeholder="Ej: 040126"
+                                        placeholder="Ej: 040109"
                                         value={cliente.ubigeo}
                                         onChange={e => setCliente({ ...cliente, ubigeo: e.target.value })}
                                         required

@@ -71,7 +71,7 @@ Load the relevant skill before changing behavior or code in these contexts:
      - *Dirección Legal y Visual Oficial:* `Calle Piura 316, Mariano Melgar, Arequipa.` (Texto exacto y permanente para cabeceras de comprobantes y tickets térmicos).
      - *Distrito / Provincia / Departamento:* `Mariano Melgar / Arequipa / Arequipa`
      - *País:* `Perú`
-     - *Ubigeo Oficial:* `040126` (Arequipa - Arequipa - Mariano Melgar)
+     - *Ubigeo Oficial:* `040109` (Arequipa - Arequipa - Mariano Melgar)
   2. **Series y Máscaras de Comprobantes:**
      - *Factura Electrónica (`01`):* Serie `F001`, correlativo numérico correlativo de 8 dígitos (ej. `F001-00000001`). OBLIGATORIA para clientes con RUC 20 (personas jurídicas) o clientes con RUC 10 con negocio que requieran crédito fiscal y deducir costo/gasto.
      - *Boleta de Venta Electrónica (`03`):* Serie `B001`, correlativo numérico de 8 dígitos (ej. `B001-00000001`). Para consumidores finales (personas naturales con DNI o sin documento fiscal de empresa).

@@ -14,7 +14,7 @@ async function main() {
                 razon_social = 'AFINIX DENTAL LAB S.A.C.',
                 nombre_comercial = 'AFINIX Dental Lab',
                 direccion_fiscal = 'Cal. Piura Nro. 316, Cercado de Mariano Melgar, Mariano Melgar, Arequipa',
-                ubigeo = '040126',
+                ubigeo = '040109',
                 activo = true,
                 updated_at = NOW()
             WHERE activo = true OR id = 1

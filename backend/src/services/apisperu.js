@@ -54,7 +54,8 @@ const UBIGEO_MAP = {
     '070101': { dep: 'CALLAO', prov: 'CALLAO', dist: 'CALLAO' },
     // Arequipa
     '040101': { dep: 'AREQUIPA', prov: 'AREQUIPA', dist: 'AREQUIPA' },
-    '040126': { dep: 'AREQUIPA', prov: 'AREQUIPA', dist: 'MARIANO MELGAR' },
+    '040109': { dep: 'AREQUIPA', prov: 'AREQUIPA', dist: 'MARIANO MELGAR' },
+    '040126': { dep: 'AREQUIPA', prov: 'AREQUIPA', dist: 'YANAHUARA' },
     // Trujillo
     '130101': { dep: 'LA LIBERTAD', prov: 'TRUJILLO', dist: 'TRUJILLO' },
     // Piura

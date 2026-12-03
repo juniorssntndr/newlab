@@ -87,7 +87,7 @@ try {
                 provincia: 'AREQUIPA',
                 departamento: 'AREQUIPA',
                 distrito: 'MARIANO MELGAR',
-                ubigueo: e.ubigeo || '040126'
+                ubigueo: e.ubigeo || '040109'
             }
         },
         mtoOperGravadas: 100,
