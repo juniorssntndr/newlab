@@ -16,7 +16,10 @@ export const pedidoBillingSnapshotSchema = z.object({
   customerName: z.string().min(1),
   customerAddress: z.object({
     ubigeo: z.string().optional(),
-    direccion: z.string().optional()
+    direccion: z.string().optional(),
+    departamento: z.string().optional(),
+    provincia: z.string().optional(),
+    distrito: z.string().optional()
   }).optional(),
   status: orderStatusSchema,
   paymentStatus: paymentStatusSchema,

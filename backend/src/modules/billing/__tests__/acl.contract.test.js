@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { mapDraftToApisperuPayload } from '../../../infrastructure/apisperu/mappers/toProvider.js';
 import { mapIssueResponseToBillingResult, mapStatusResponseToBillingResult } from '../../../infrastructure/apisperu/mappers/fromProvider.js';
 import { makeApisperuBillingAcl } from '../infrastructure/adapters/apisperuBillingAcl.js';
+import { makeApisperuAdapter } from '../../../infrastructure/apisperu/apisperuAdapter.js';
 import {
     draftFixture,
     draftWithoutReceptorFixture,
@@ -32,6 +33,16 @@ test('maps domain draft to APISPERU payload contract', () => {
     assert.equal(payload.legends[0].code, '1000');
 });
 
+test('issues with the Lima calendar date when UTC has already advanced', () => {
+    const result = mapDraftToApisperuPayload({
+        draft: { ...draftFixture, issueDateIso: '2026-03-21T02:00:00.000Z' },
+        snapshot: snapshotFixture,
+        issuer: issuerFixture,
+        tipoComprobante: '01'
+    });
+    assert.equal(result.fechaEmision, '2026-03-20T00:00:00-05:00');
+});
+
 test('maps provider issue/status responses to billing domain contract', () => {
     const issueResult = mapIssueResponseToBillingResult({ providerResponse: issueProviderResponseFixture });
     const statusResult = mapStatusResponseToBillingResult({ providerResponse: statusProviderResponseFixture });
@@ -46,11 +57,11 @@ test('maps provider issue/status responses to billing domain contract', () => {
 test('maps the documented APISPERU invoice response including hash and CDR', () => {
     const result = mapIssueResponseToBillingResult({
         providerResponse: {
-            xml: 'base64-xml-content',
+            xml: 'PHhtbD48L3htbD4=',
             hash: 'CPE-HASH-123',
             sunatResponse: {
                 success: true,
-                cdrZip: 'base64-cdr-content',
+                cdrZip: 'UEsDBA==',
                 cdrResponse: {
                     id: 'F001-123',
                     code: 0,
@@ -63,6 +74,8 @@ test('maps the documented APISPERU invoice response including hash and CDR', () 
     assert.equal(result.invoiceStatus, 'SENT');
     assert.equal(result.hash, 'CPE-HASH-123');
     assert.equal(result.cdrCode, '0');
+    assert.equal(result.xmlBase64, 'PHhtbD48L3htbD4=');
+    assert.equal(result.cdrZipBase64, 'UEsDBA==');
     assert.match(result.cdrDescription, /aceptada/);
 });
 
@@ -81,6 +94,34 @@ test('maps a SUNAT rejection as rejected instead of generated', () => {
 
     assert.equal(result.invoiceStatus, 'REJECTED');
     assert.equal(result.cdrCode, '2335');
+});
+
+test('requires a CDR before reporting fiscal acceptance', () => {
+    const issue = (sunatResponse) => mapIssueResponseToBillingResult({ providerResponse: { sunatResponse } });
+    const sync = (providerResponse) => mapStatusResponseToBillingResult({ providerResponse });
+
+    assert.equal(issue({ success: true }).invoiceStatus, 'GENERATED');
+    assert.equal(issue({ success: true, cdrResponse: { id: 'DEMO-123', code: 0 } }).invoiceStatus, 'GENERATED');
+    assert.equal(issue({ success: false, error: { code: 'HTTP' } }).invoiceStatus, 'GENERATED');
+    assert.equal(sync({ estadoCpe: 'aceptado' }).invoiceStatus, 'GENERATED');
+    assert.equal(sync({ success: true, cdrResponse: { code: 0 } }).invoiceStatus, 'SENT');
+    assert.equal(mapStatusResponseToBillingResult({
+        providerResponse: { success: true, cdrResponse: { id: 'F001-45', code: 0 } },
+        reference: { serie: 'F001', correlativo: 46 }
+    }).invoiceStatus, 'GENERATED');
+});
+
+test('fails closed for emission and synchronization with unsafe issuer configuration', async (t) => {
+    t.mock.method(globalThis, 'fetch', () => assert.fail('Unsafe issuer must not call APISPERU'));
+    const adapter = makeApisperuAdapter();
+    for (const issuer of [
+        { token: undefined, entorno: 'produccion' },
+        { token: ' TU_TOKEN_AQUI ', entorno: 'produccion' },
+        { token: 'test-credential', entorno: 'beta' }
+    ]) {
+        await assert.rejects(adapter.sendInvoice(issuer), { code: 'BILLING_PROVIDER_CONFIG' });
+        await assert.rejects(adapter.getInvoiceStatus(issuer), { code: 'BILLING_PROVIDER_CONFIG' });
+    }
 });
 
 test('ACL issues invoice via receptor en draft (sin re-fetch de snapshot)', async () => {

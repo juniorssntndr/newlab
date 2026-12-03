@@ -1,5 +1,6 @@
-import { numeroALetras, resolveUbigeoAddress } from '../../../services/apisperu.js';
+import { fiscalRecipientAddress, numeroALetras, resolveUbigeoAddress } from '../../../services/apisperu.js';
 import { validateAndReconcileApisperuPayload } from '../../../modules/billing/domain/billingPreflightValidator.js';
+import { fiscalIssueDay } from '../fiscalInvoicePolicy.js';
 
 const resolveAddress = ({ ubigeo, direccion, clinicName, source } = {}) => (
     resolveUbigeoAddress(ubigeo, direccion, { clinicName, source })
@@ -11,10 +12,7 @@ const resolveTipoDoc = (customerDocument) => {
 };
 
 /** APISPERU/Greenter espera fecha con offset Perú; solo YYYY-MM-DD provoca error genérico. */
-const toApisperuFechaEmision = (isoOrDate) => {
-    const day = String(isoOrDate || new Date().toISOString()).split('T')[0];
-    return `${day}T00:00:00-05:00`;
-};
+const toApisperuFechaEmision = (timestamp) => `${fiscalIssueDay(timestamp)}T00:00:00-05:00`;
 
 export const mapDraftToApisperuPayload = ({ draft, snapshot, issuer, tipoComprobante }) => {
     const customerAddress = snapshot?.customerAddress || {};
@@ -55,7 +53,7 @@ export const mapDraftToApisperuPayload = ({ draft, snapshot, issuer, tipoComprob
             tipoDoc: resolveTipoDoc(snapshot.customerDocument),
             numDoc: snapshot.customerDocument,
             rznSocial: snapshot.customerName,
-            address: resolveAddress({
+            address: tipoComprobante === '01' ? fiscalRecipientAddress(customerAddress) : resolveAddress({
                 ubigeo: customerAddress.ubigeo,
                 direccion: customerAddress.direccion,
                 clinicName: snapshot.customerName,

@@ -8,6 +8,12 @@ const buildContext = (ctx = {}) => ({
 });
 
 const toControllerError = (error) => {
+    if (error.code === 'BILLING_PROVIDER_CONFIG') {
+        return { status: 503, code: error.code, message: error.message };
+    }
+    if (error.code === 'BILLING_ORDER_ALREADY_LINKED') {
+        return { status: 409, code: error.code, message: error.message };
+    }
     if (error instanceof BillingServiceError) {
         return {
             status: error.status || 400,
@@ -84,7 +90,8 @@ export const makeBillingController = ({ billingService }) => ({
         const snapshot = extractSnapshotInput(input);
         return billingService.createInvoice(snapshot, {
             tipoComprobante: input?.body?.tipoComprobante,
-            idempotencyKey: input?.body?.idempotencyKey
+            idempotencyKey: input?.body?.idempotencyKey,
+            orderIds: input?.body?.orderIds
         });
     }, 201),
     syncInvoiceStatus: makeAnalyticalSignature(async (_ctx, input) => {

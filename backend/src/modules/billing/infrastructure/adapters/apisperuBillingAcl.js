@@ -29,6 +29,11 @@ export const makeApisperuBillingAcl = ({
     ensureMethod(apisperuAdapter, 'getSummaryStatus', 'apisperuAdapter');
 
     return {
+        validateInvoiceConfiguration: async () => {
+            if (apisperuAdapter.assertInvoiceConfiguration) {
+                apisperuAdapter.assertInvoiceConfiguration(await billingRepository.getIssuerConfig());
+            }
+        },
         issueComprobante: async (draft, opts = {}) => {
             const useReceptorFromDraft = Boolean(draft.receptor?.documento);
 
@@ -74,6 +79,7 @@ export const makeApisperuBillingAcl = ({
 
             // Preflight validation & reconciliation before dispatching to APISPERU
             const payload = validateAndReconcileApisperuPayload(rawPayload);
+            if (opts.claimDispatch && !await opts.claimDispatch()) return { dispatchSkipped: true };
 
             const providerResponse = await apisperuAdapter.sendInvoice({
                 token: issuer.token,
@@ -81,7 +87,7 @@ export const makeApisperuBillingAcl = ({
                 entorno: issuer.entorno
             });
 
-            return issueResultMapper({ providerResponse });
+            return issueResultMapper({ providerResponse, reference: payload });
         },
         getComprobanteStatus: async (invoiceId) => {
             const [reference, issuer] = await Promise.all([
@@ -91,6 +97,12 @@ export const makeApisperuBillingAcl = ({
 
             if (!reference) {
                 throw new Error('No se encontro comprobante para sincronizar estado');
+            }
+            if (reference.externalOrDemo) {
+                return {
+                    invoiceStatus: 'GENERATED',
+                    cdrDescription: 'El folio requiere conciliación manual por su origen SOL o de demostración.'
+                };
             }
 
             const providerResponse = await apisperuAdapter.getInvoiceStatus({
@@ -102,7 +114,7 @@ export const makeApisperuBillingAcl = ({
                 correlativo: reference.correlativo
             });
 
-            return statusResultMapper({ providerResponse });
+            return statusResultMapper({ providerResponse, reference });
         },
         issueCreditNote: async ({ payload }) => {
             const issuer = await billingRepository.getIssuerConfig();

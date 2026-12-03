@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React from 'react';
 import logoLight from '../../assets/branding/logo-light.png';
-import { numeroALetras, buildSunatQRPayload, generateQRCodeDataUrl } from '../../utils/sunatReceipt.js';
+import { numeroALetras } from '../../utils/sunatReceipt.js';
+import { fiscalIssueDate } from '../../modules/billing/fiscalPrint.js';
 import './comprobante-print.css';
 
 const TIPO_LABEL = {
@@ -37,14 +38,17 @@ const fmtDate = (v) => {
  *   format  — 'a4' | 'ticket80' | 'a5'   (default 'a4')
  */
 const ComprobantePrintSheet = ({ data, format = 'a4' }) => {
-    const [qrDataUrl, setQrDataUrl] = useState('');
-
     if (!data) return null;
 
     const { comprobante: c, emisor, pedido, lineas = [] } = data;
     const tipoKey = String(c?.tipo_comprobante || '00');
     const tipoLabel = TIPO_LABEL[tipoKey] || 'COMPROBANTE DE PAGO';
     const isFiscal = ['01', '03', 'factura', 'boleta'].includes(tipoKey);
+    const qrDataUrl = isFiscal ? c?.qr_data_url : null;
+    const fiscalDate = fiscalIssueDate(c?.fecha_emision);
+    const issueLabel = isFiscal
+        ? (fiscalDate ? new Intl.DateTimeFormat('es-PE', { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(fiscalDate)) : '—')
+        : fmtDate(c?.fecha_emision);
 
     // Formateador estricto para evitar series duplicadas (ej: B001-B001-...) y cumplir formato SUNAT
     const formatSerieCorrelativo = (serieProp, correlativoProp, tipo) => {
@@ -79,34 +83,6 @@ const ComprobantePrintSheet = ({ data, format = 'a4' }) => {
     const serieCorr = parsedNumber.display;
     const docReceptorLabel = TIPO_DOC_LABEL[c?.receptor_tipo_doc] || (c?.receptor_documento?.length === 11 ? 'RUC' : 'DNI');
 
-    // Generación dinámica del QR oficial SUNAT
-    useEffect(() => {
-        let isCurrent = true;
-        if (c?.qr_data_url) {
-            setQrDataUrl(c.qr_data_url);
-            return;
-        }
-
-        const payload = buildSunatQRPayload({
-            rucEmisor: emisor?.ruc || '20616033973',
-            tipoComprobante: tipoKey === 'factura' ? '01' : (tipoKey === 'boleta' ? '03' : (tipoKey === '01' || tipoKey === '03' ? tipoKey : '00')),
-            serie: parsedNumber.serie,
-            correlativo: parsedNumber.correlativo,
-            igv: c?.total_igv || 0,
-            total: c?.total_venta || 0,
-            fecha: c?.fecha_emision ? new Date(c.fecha_emision) : new Date(),
-            tipoDocReceptor: c?.receptor_tipo_doc,
-            numDocReceptor: c?.receptor_documento,
-            hash: c?.hash_cpe || 'AFINIX-DIGEST'
-        });
-
-        generateQRCodeDataUrl(payload, { width: 140, margin: 1 }).then((url) => {
-            if (isCurrent && url) setQrDataUrl(url);
-        });
-
-        return () => { isCurrent = false; };
-    }, [c, emisor, tipoKey, parsedNumber.serie, parsedNumber.correlativo]);
-
     const totalCobrado = parseFloat(c?.total_cobrado ?? c?.total_venta ?? 0);
     const saldoRestante = parseFloat(c?.saldo_restante ?? 0);
     const descuento = parseFloat(c?.descuento ?? 0);
@@ -129,7 +105,7 @@ const ComprobantePrintSheet = ({ data, format = 'a4' }) => {
                     <div className="cpe-t-doc-type">{tipoLabel}</div>
                     <div className="cpe-t-serie">{serieCorr}</div>
                     <div className="cpe-t-doc-meta">
-                        <span>Emisión: {fmtDate(c?.fecha_emision)}</span>
+                        <span>Emisión: {issueLabel}</span>
                         {c?.responsable && <span> · Cajero: {c.responsable}</span>}
                     </div>
                 </div>
@@ -279,7 +255,7 @@ const ComprobantePrintSheet = ({ data, format = 'a4' }) => {
                             : 'Representación impresa del Comprobante de Cobro en Mostrador'}
                     </div>
                     <div className="cpe-t-footer-sub">
-                        Supervisado por SUNAT · Sistema AFINIX LAB
+                        Sistema AFINIX LAB
                     </div>
                     <div className="cpe-t-footer-thanks">
                         ¡Gracias por su preferencia!
@@ -312,7 +288,7 @@ const ComprobantePrintSheet = ({ data, format = 'a4' }) => {
                     <div className="cpe-doc-ruc">R.U.C. {emisor?.ruc || '20616033973'}</div>
                     <div className="cpe-doc-type">{tipoLabel}</div>
                     <div className="cpe-doc-serie">{serieCorr}</div>
-                    <div className="cpe-doc-fecha">Emisión: {fmtDate(c?.fecha_emision)}</div>
+                    <div className="cpe-doc-fecha">Emisión: {issueLabel}</div>
                 </div>
             </div>
 
@@ -393,12 +369,11 @@ const ComprobantePrintSheet = ({ data, format = 'a4' }) => {
                     </div>
 
                     {/* QR Code y Hash criptográfico */}
-                    <div className="cpe-qr-box">
+                    {isFiscal && <div className="cpe-qr-box">
                         {qrDataUrl && (
                             <img src={qrDataUrl} alt="Código QR SUNAT" className="cpe-qr-img" />
                         )}
                         <div className="cpe-qr-meta">
-                            <div style={{ fontWeight: 700, color: '#1e293b' }}>Supervisado por SUNAT</div>
                             <div style={{ fontSize: '7.5pt', color: '#64748b' }}>
                                 Escanee el código QR para verificar la validez tributaria del comprobante.
                             </div>
@@ -409,7 +384,7 @@ const ComprobantePrintSheet = ({ data, format = 'a4' }) => {
                                 <div className="cpe-hash-value">CDR: {c.cdr_code}{c.cdr_description ? ` — ${c.cdr_description}` : ''}</div>
                             )}
                         </div>
-                    </div>
+                    </div>}
                 </div>
 
                 {/* Cuadro de Totales */}

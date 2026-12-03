@@ -9,8 +9,10 @@
  */
 
 import { logger } from '../lib/logger.js';
-import { splitTotalIntoTax } from '../modules/pricing/pricingCanonical.js';
-import { validateAndReconcileApisperuPayload } from '../modules/billing/domain/billingPreflightValidator.js';
+import { makeApisperuAdapter } from '../infrastructure/apisperu/apisperuAdapter.js';
+import { hasDemoInvoiceEvidence } from '../infrastructure/apisperu/fiscalInvoicePolicy.js';
+import { mapStatusResponseToBillingResult } from '../infrastructure/apisperu/mappers/fromProvider.js';
+import { makeBillingPgRepository } from '../modules/billing/infrastructure/repositories/billingPgRepository.js';
 
 // ─── Ubigeo → Jurisdiction lookup ───────────────────────────────────────────
 // SUNAT requires provincia/departamento/distrito, not just the 6-digit code.
@@ -83,6 +85,20 @@ export function resolveUbigeoAddress(ubigeo, direccion, context = {}) {
         provincia: loc.prov,
         departamento: loc.dep,
         distrito: loc.dist,
+    };
+}
+
+export function fiscalRecipientAddress(address = {}) {
+    const { ubigeo, direccion, departamento, provincia, distrito } = address;
+    if (!direccion && !ubigeo) return undefined;
+    const location = UBIGEO_MAP[ubigeo];
+    return {
+        ubigeo,
+        ubigueo: ubigeo,
+        direccion,
+        departamento: departamento || location?.dep,
+        provincia: provincia || location?.prov,
+        distrito: distrito || location?.dist
     };
 }
 
@@ -178,232 +194,30 @@ async function callApisperu(token, method, path, body = null) {
 }
 
 // ─── Emit Boleta or Factura ──────────────────────────────────────────────────
-export async function emitirComprobanteSunat(pool, pedidoId, tipoComprobante, billingData = null) {
-    // 1. Empresa emisora
-    const empRes = await pool.query('SELECT * FROM nl_empresas WHERE activo = true LIMIT 1');
-    if (empRes.rows.length === 0) throw new Error('No hay empresa emisora configurada en el sistema.');
-    const empresa = empRes.rows[0];
-    if (!empresa.token_apisperu || empresa.token_apisperu === 'TU_TOKEN_AQUI') {
-        throw new Error('El Token de APISPERU no está configurado en Empresa. Accede a Configuración → Empresa.');
+export async function emitirComprobanteSunat(pool, pedidoId, tipoComprobante, billingData = null, verifiedRecipient, options = {}) {
+    const [{ makeApisperuBillingAcl }, { buildInvoiceSnapshot, makeBillingService }] = await Promise.all([
+        import('../modules/billing/infrastructure/adapters/apisperuBillingAcl.js'),
+        import('../modules/billing/application/services/billingService.js')
+    ]);
+    const billingRepository = makeBillingPgRepository({ pool });
+    const orderIds = options.orderIds ?? [Number(pedidoId)];
+    const snapshots = await Promise.all(orderIds.map((id) => billingRepository.getOrderSnapshot(id)));
+    if (snapshots.some((snapshot) => !snapshot)) {
+        throw Object.assign(new Error('Alguno de los pedidos no existe.'), { status: 404 });
     }
-
-    // 2. Datos del pedido + clínica
-    const pedRes = await pool.query(`
-        SELECT p.*, c.razon_social, c.ruc, c.dni, c.direccion, c.ubigeo, c.tipo_doc
-        FROM nl_pedidos p
-        JOIN nl_clinicas c ON p.clinica_id = c.id
-        WHERE p.id = $1
-    `, [pedidoId]);
-    if (pedRes.rows.length === 0) throw new Error('Pedido no encontrado.');
-    const pedido = pedRes.rows[0];
-    const esFactura = tipoComprobante === '01';
-
-    // Idempotency: verify if order already has an active comprobante
-    const existingComp = await pool.query(`
-        SELECT * FROM nl_comprobantes
-        WHERE pedido_id = $1 AND estado_sunat != 'anulado'
-        ORDER BY created_at DESC LIMIT 1
-    `, [pedidoId]);
-    if (existingComp.rows.length > 0) {
-        const comp = existingComp.rows[0];
-        if (comp.estado_sunat === 'aceptado') {
-            return comp;
-        }
-    }
-
-    // 3. Serie y correlativo (thread-safe via MAX o reuso de draft generado)
-    const serie = esFactura ? empresa.serie_factura : empresa.serie_boleta;
-    let correlativo;
-    let reusingDraftId = null;
-    if (existingComp.rows.length > 0 && ['generado', 'error'].includes(existingComp.rows[0].estado_sunat)) {
-        correlativo = existingComp.rows[0].correlativo;
-        reusingDraftId = existingComp.rows[0].id;
-    } else {
-        const corrRes = await pool.query(`
-            SELECT COALESCE(MAX(correlativo), 0) + 1 AS next_corr
-            FROM nl_comprobantes
-            WHERE tipo_comprobante = $1 AND serie = $2 AND estado_sunat != 'anulado'
-        `, [tipoComprobante, serie]);
-        correlativo = corrRes.rows[0].next_corr;
-    }
-
-    // 4. Construir datos del cliente y detalle
-    let clientData, documentDetails, mtoOperGravadas, mtoIGV, mtoImpVenta;
-
-    if (billingData) {
-        clientData = billingData.client;
-        documentDetails = billingData.details;
-        mtoOperGravadas = parseFloat(billingData.mtoOperGravadas);
-        mtoIGV = parseFloat(billingData.mtoIGV);
-        mtoImpVenta = parseFloat(billingData.mtoImpVenta);
-
-        if (esFactura && (!clientData.numDoc || clientData.numDoc.length !== 11)) {
-            throw new Error('Para emitir Factura, el receptor debe tener un RUC de 11 dígitos.');
-        }
-        // Enrich address from ubigeo if client sent ubigeo
-        if (clientData.address?.ubigeo) {
-            clientData.address = resolveUbigeoAddress(
-                clientData.address.ubigeo,
-                clientData.address.direccion,
-                {
-                    clinicName: clientData.rznSocial,
-                    source: 'apisperu.emitirComprobanteSunat.billingData.client'
-                }
-            );
-        }
-    } else {
-        // Auto-generate from DB
-        if (esFactura && (!pedido.ruc || pedido.ruc.length !== 11)) {
-            throw new Error('Para emitir Factura, la clínica debe tener un RUC válido (11 dígitos).');
-        }
-        const itemsRes = await pool.query(`
-            SELECT pi.*, pr.nombre AS producto_nombre
-            FROM nl_pedido_items pi
-            LEFT JOIN nl_productos pr ON pr.id = pi.producto_id
-            WHERE pi.pedido_id = $1
-        `, [pedidoId]);
-        const items = itemsRes.rows;
-        if (items.length === 0) throw new Error('El pedido no tiene ítems para facturar.');
-
-        const totalAmount = parseFloat(pedido.total) || 0;
-        const { total: mtoImpVentaCanonical, subtotal: mtoOperGravadasCanonical, igv: mtoIGVCanonical } = splitTotalIntoTax(totalAmount);
-        mtoOperGravadas = mtoOperGravadasCanonical;
-        mtoIGV = mtoIGVCanonical;
-        mtoImpVenta = mtoImpVentaCanonical;
-
-        const totalQty = items.reduce((sum, it) => sum + (parseFloat(it.cantidad) || 1), 0);
-        documentDetails = items.map(item => {
-            const cantidad = parseFloat(item.cantidad) || 1;
-            const lineShare = totalQty > 0 ? cantidad / totalQty : 1;
-            const lineValorVenta = +(mtoOperGravadas * lineShare).toFixed(2);
-            const lineIgv = +(mtoIGV * lineShare).toFixed(2);
-            const valorUnitario = lineValorVenta / cantidad;
-            const precioUnitario = (lineValorVenta + lineIgv) / cantidad;
-            return {
-                codProducto: item.producto_id ? String(item.producto_id) : 'SRV001',
-                unidad: 'ZZ',
-                descripcion: item.producto_nombre || item.material || 'Servicio Odontológico',
-                cantidad,
-                mtoValorUnitario: +valorUnitario.toFixed(6),
-                mtoValorVenta: lineValorVenta,
-                mtoBaseIgv: lineValorVenta,
-                porcentajeIgv: 18,
-                igv: lineIgv,
-                tipAfeIgv: 10,
-                totalImpuestos: lineIgv,
-                mtoPrecioUnitario: +precioUnitario.toFixed(6),
-            };
-        });
-
-        clientData = {
-            tipoDoc: esFactura ? '6' : (pedido.tipo_doc || (pedido.ruc ? '6' : '1')),
-            numDoc: esFactura ? pedido.ruc : (pedido.dni || pedido.ruc || '00000000'),
-            rznSocial: pedido.razon_social || pedido.paciente_nombre || 'CLIENTE VARIOS',
-            address: resolveUbigeoAddress(pedido.ubigeo, pedido.direccion, {
-                clinicName: pedido.razon_social || pedido.paciente_nombre,
-                source: 'apisperu.emitirComprobanteSunat.dbClient'
-            }),
-        };
-    }
-
-    // 5. Payload APISPERU
-    const companyAddress = resolveUbigeoAddress(empresa.ubigeo, empresa.direccion_fiscal, {
-        source: 'apisperu.emitirComprobanteSunat.company'
+    const snapshot = buildInvoiceSnapshot({
+        snapshots,
+        billingData: verifiedRecipient ? { ...billingData, client: verifiedRecipient } : billingData
     });
-    const payload = {
-        ublVersion: '2.1',
-        tipoOperacion: '0101',
-        tipoDoc: tipoComprobante,
-        serie,
-        correlativo: String(correlativo),
-        fechaEmision: `${new Date().toISOString().split('T')[0]}T00:00:00-05:00`,
-        formaPago: { moneda: 'PEN', tipo: 'Contado' },
-        tipoMoneda: 'PEN',
-        client: clientData,
-        company: {
-            ruc: empresa.ruc,
-            razonSocial: empresa.razon_social,
-            nombreComercial: empresa.nombre_comercial || empresa.razon_social,
-            address: companyAddress,
-        },
-        mtoOperGravadas,
-        mtoIGV,
-        valorVenta: mtoOperGravadas,
-        totalImpuestos: mtoIGV,
-        subTotal: mtoImpVenta,
-        mtoImpVenta,
-        details: documentDetails,
-        legends: [{
-            code: '1000',
-            value: numeroALetras(mtoImpVenta),
-        }],
-    };
+    if (verifiedRecipient) snapshot.customerAddress = verifiedRecipient.address;
 
-    // Preflight validator & reconciliation for SUNAT / APISPERU
-    validateAndReconcileApisperuPayload(payload);
-
-    // 6. Envío a APISPERU (o DEMO)
-    let responseData;
-    const isMock = String(process.env.APISPERU_MOCK || '').toLowerCase() === 'true';
-    const isDemo = isMock || process.env.ENTORNO === 'demo' || empresa.entorno === 'beta' || !empresa.token_apisperu || empresa.token_apisperu === 'TU_TOKEN_AQUI';
-
-    if (isDemo && (isMock || empresa.token_apisperu === 'TU_TOKEN_AQUI' || !empresa.token_apisperu)) {
-        console.log('[DEMO] Simulando envío a SUNAT');
-        responseData = {
-            message: 'Aceptado por SUNAT (DEMO)',
-            sunatResponse: { success: true, cdrResponse: { id: `DEMO-${Date.now()}` } },
-            links: {
-                xml: 'https://facturacion.apisperu.com/demo/doc.xml',
-                pdf: 'https://facturacion.apisperu.com/demo/doc.pdf',
-                cdr: 'https://facturacion.apisperu.com/demo/doc.cdr',
-            },
-        };
-    } else {
-        const endpoint = tipoComprobante === '01' ? '/invoice/send' : '/invoice/send';
-        responseData = await callApisperu(empresa.token_apisperu, 'POST', endpoint, payload);
-    }
-
-    // 7. Guardar en BD (insertar o actualizar draft reutilizado)
-    let result;
-    if (reusingDraftId) {
-        result = await pool.query(`
-            UPDATE nl_comprobantes
-            SET total_gravada = $1, total_igv = $2, total_venta = $3,
-                estado_sunat = $4, xml_url = $5, pdf_url = $6, cdr_url = $7,
-                external_id = $8, updated_at = NOW()
-            WHERE id = $9
-            RETURNING *
-        `, [
-            payload.mtoOperGravadas, payload.mtoIGV, payload.mtoImpVenta,
-            responseData.sunatResponse?.success ? 'aceptado' : 'generado',
-            responseData.links?.xml || null,
-            responseData.links?.pdf || null,
-            responseData.links?.cdr || null,
-            responseData.sunatResponse?.cdrResponse?.id || null,
-            reusingDraftId
-        ]);
-    } else {
-        result = await pool.query(`
-            INSERT INTO nl_comprobantes
-                (pedido_id, tipo_comprobante, serie, correlativo, fecha_emision,
-                 total_gravada, total_igv, total_venta, estado_sunat,
-                 xml_url, pdf_url, cdr_url, external_id)
-            VALUES ($1,$2,$3,$4,CURRENT_DATE,$5,$6,$7,$8,$9,$10,$11,$12)
-            RETURNING *
-        `, [
-            pedidoId, tipoComprobante, serie, correlativo,
-            payload.mtoOperGravadas, payload.mtoIGV, payload.mtoImpVenta,
-            responseData.sunatResponse?.success ? 'aceptado' : 'generado',
-            responseData.links?.xml || null,
-            responseData.links?.pdf || null,
-            responseData.links?.cdr || null,
-            responseData.sunatResponse?.cdrResponse?.id || null,
-        ]);
-    }
-
-    return result.rows[0];
-
-    return result.rows[0];
+    const billingService = makeBillingService({
+        billingRepository,
+        billingProviderAcl: makeApisperuBillingAcl({ billingRepository })
+    });
+    const result = await billingService.createInvoice(snapshot, { tipoComprobante, orderIds, idempotencyKey: options.idempotencyKey });
+    const persisted = await pool.query('SELECT * FROM nl_comprobantes WHERE id = $1', [result.invoiceId]);
+    return persisted.rows[0];
 }
 
 // ─── Anular Comprobante (Comunicación de Baja) ──────────────────────────────
@@ -597,31 +411,17 @@ export async function consultarEstadoSunat(pool, comprobanteId) {
     const compRes = await pool.query('SELECT * FROM nl_comprobantes WHERE id = $1', [comprobanteId]);
     if (compRes.rows.length === 0) throw new Error('Comprobante no encontrado.');
     const comp = compRes.rows[0];
-
-    const empRes = await pool.query('SELECT token_apisperu, ruc FROM nl_empresas WHERE activo = true LIMIT 1');
-    if (empRes.rows.length === 0) throw new Error('No hay empresa emisora configurada.');
-    const { token_apisperu, ruc } = empRes.rows[0];
-
-    const params = new URLSearchParams({
-        tipo: String(comp.tipo_comprobante),
-        serie: String(comp.serie),
-        numero: String(comp.correlativo)
-    });
-    if (ruc) params.set('ruc', String(ruc));
-
-    const data = await callApisperu(
-        token_apisperu,
-        'GET',
-        `/invoice/status?${params.toString()}`
-    );
-
-    // Update local state if different
-    if (data.estadoCpe && data.estadoCpe !== comp.estado_sunat) {
-        await pool.query(
-            'UPDATE nl_comprobantes SET estado_sunat = $1 WHERE id = $2',
-            [data.estadoCpe, comprobanteId]
-        );
+    if (comp.estado_sunat === 'registrado_sol' || hasDemoInvoiceEvidence(comp)) {
+        return { comprobanteId, invoiceStatus: 'GENERATED', cdrDescription: 'El folio requiere conciliación manual.' };
     }
 
-    return { ...data, comprobanteId };
+    const empRes = await pool.query('SELECT token_apisperu, entorno, ruc FROM nl_empresas WHERE activo = true LIMIT 1');
+    if (empRes.rows.length === 0) throw new Error('No hay empresa emisora configurada.');
+    const { token_apisperu: token, entorno, ruc } = empRes.rows[0];
+    const reference = { tipoComprobante: comp.tipo_comprobante, serie: comp.serie, correlativo: comp.correlativo };
+    const data = await makeApisperuAdapter().getInvoiceStatus({ token, entorno, ruc, ...reference });
+    const result = mapStatusResponseToBillingResult({ providerResponse: data, reference });
+    await makeBillingPgRepository({ pool }).markInvoiceResult(comprobanteId, result, result);
+    const fiscalState = { SENT: 'aceptado', REJECTED: 'rechazado', GENERATED: 'generado' }[result.invoiceStatus];
+    return { ...result, estadoCpe: fiscalState, comprobanteId, xmlBase64: undefined, cdrZipBase64: undefined };
 }

@@ -1,36 +1,39 @@
 import { InvoiceStatus } from '@newlab/contracts';
 
-const normalizeSunatState = (value) => String(value || '').trim().toLowerCase();
+const base64OrUndefined = (value) => typeof value === 'string' && /^[A-Za-z0-9+/]+={0,2}$/.test(value)
+    ? value
+    : undefined;
 
-const mapProviderStateToInvoiceStatus = (stateValue) => {
-    const state = normalizeSunatState(stateValue);
-    if (state.includes('acept')) return InvoiceStatus.SENT;
-    if (state.includes('rechaz') || state.includes('error')) return InvoiceStatus.REJECTED;
-    if (state.includes('generad') || state.includes('pendiente') || state.includes('proces')) return InvoiceStatus.GENERATED;
-    return InvoiceStatus.GENERATED;
-};
-
-export const mapIssueResponseToBillingResult = ({ providerResponse }) => {
-    const success = Boolean(providerResponse?.sunatResponse?.success);
-    const cdr = providerResponse?.sunatResponse?.cdrResponse || {};
-    const cdrCode = cdr?.code ?? cdr?.responseCode;
-    const cdrDescription = cdr?.description ?? cdr?.responseDescription;
+const mapInvoiceResponse = ({ providerResponse, reference }) => {
+    const receipt = providerResponse?.sunatResponse ?? providerResponse ?? {};
+    const cdr = receipt.cdrResponse ?? {};
+    const cdrCode = String(cdr.code ?? cdr.responseCode ?? '').trim();
+    const cdrDescription = cdr.description ?? cdr.responseDescription;
+    const match = /(?:^|-)([FB][A-Z0-9]{3})-(\d{1,8})$/i.exec(cdr.id ?? '');
+    const matchesReference = !reference || !match ||
+        (match[1].toUpperCase() === reference.serie && Number(match[2]) === Number(reference.correlativo));
+    const demo = /^DEMO-/i.test(cdr.id ?? '')
+        || [providerResponse?.links?.xml, providerResponse?.links?.pdf, providerResponse?.links?.cdr]
+            .some((url) => /\/demo\/|demo\.apisperu/i.test(url ?? ''));
+    let invoiceStatus = InvoiceStatus.GENERATED;
+    if (!demo && matchesReference && /^\d+$/.test(cdrCode)) {
+        if (cdrCode !== '0') invoiceStatus = InvoiceStatus.REJECTED;
+        if (cdrCode === '0' && receipt.success !== false) invoiceStatus = InvoiceStatus.SENT;
+    }
 
     return {
-        invoiceStatus: success ? InvoiceStatus.SENT : InvoiceStatus.REJECTED,
+        invoiceStatus,
         sunatTicket: String(cdr?.id || providerResponse?.sunatTicket || '').trim() || undefined,
         pdfUrl: providerResponse?.links?.pdf,
         xmlUrl: providerResponse?.links?.xml,
         cdrUrl: providerResponse?.links?.cdr,
+        xmlBase64: !demo && matchesReference ? base64OrUndefined(providerResponse?.xml) : undefined,
+        cdrZipBase64: !demo && matchesReference ? base64OrUndefined(receipt.cdrZip) : undefined,
         hash: providerResponse?.hash || undefined,
-        cdrCode: cdrCode === undefined || cdrCode === null ? undefined : String(cdrCode),
+        cdrCode: !demo && matchesReference ? cdrCode || undefined : undefined,
         cdrDescription: cdrDescription ? String(cdrDescription) : undefined
     };
 };
 
-export const mapStatusResponseToBillingResult = ({ providerResponse }) => ({
-    invoiceStatus: mapProviderStateToInvoiceStatus(providerResponse?.estadoCpe || providerResponse?.status),
-    sunatTicket: providerResponse?.sunatTicket,
-    pdfUrl: providerResponse?.links?.pdf,
-    xmlUrl: providerResponse?.links?.xml
-});
+export const mapIssueResponseToBillingResult = mapInvoiceResponse;
+export const mapStatusResponseToBillingResult = mapInvoiceResponse;

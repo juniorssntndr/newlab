@@ -1,3 +1,5 @@
+import { isApisperuMock, requireProductionIssuer } from './fiscalInvoicePolicy.js';
+
 const APISPERU_BASE = process.env.APISPERU_BASE_URL || 'https://facturacion.apisperu.com/api/v1';
 
 const apiHeaders = (token) => ({
@@ -5,11 +7,7 @@ const apiHeaders = (token) => ({
     'Content-Type': 'application/json'
 });
 
-const isDemoMode = ({ entorno, token } = {}) =>
-    String(process.env.APISPERU_MOCK || '').toLowerCase() === 'true' ||
-    process.env.ENTORNO === 'demo' ||
-    !token ||
-    token === 'TU_TOKEN_AQUI';
+const isLegacyPhase2DemoMode = ({ token } = {}) => isApisperuMock() || !token || token === 'TU_TOKEN_AQUI';
 
 const parseJsonSafely = async (response) => {
     try {
@@ -51,44 +49,19 @@ const callApisperu = async ({ token, method, path, body }) => {
 };
 
 export const makeApisperuAdapter = () => ({
+    assertInvoiceConfiguration: requireProductionIssuer,
     sendInvoice: async ({ token, payload, entorno }) => {
-        if (isDemoMode({ entorno, token })) {
-            return {
-                message: 'Aceptado por SUNAT (DEMO)',
-                sunatResponse: { success: true, cdrResponse: { id: `DEMO-${Date.now()}` } },
-                links: {
-                    xml: 'https://facturacion.apisperu.com/demo/doc.xml',
-                    pdf: 'https://facturacion.apisperu.com/demo/doc.pdf',
-                    cdr: 'https://facturacion.apisperu.com/demo/doc.cdr'
-                }
-            };
-        }
-
-        if (!token || token === 'TU_TOKEN_AQUI') {
-            throw new Error('Token de APISPERU invalido o no configurado.');
-        }
+        const credential = requireProductionIssuer({ token, entorno });
 
         return callApisperu({
-            token,
+            token: credential,
             method: 'POST',
             path: '/invoice/send',
             body: payload
         });
     },
     getInvoiceStatus: async ({ token, tipoComprobante, serie, correlativo, ruc, entorno }) => {
-        if (isDemoMode({ entorno, token })) {
-            return {
-                estadoCpe: 'aceptado',
-                links: {
-                    xml: 'https://facturacion.apisperu.com/demo/doc.xml',
-                    pdf: 'https://facturacion.apisperu.com/demo/doc.pdf'
-                }
-            };
-        }
-
-        if (!token || token === 'TU_TOKEN_AQUI') {
-            throw new Error('Token de APISPERU invalido o no configurado.');
-        }
+        const credential = requireProductionIssuer({ token, entorno });
 
         const params = new URLSearchParams({
             tipo: String(tipoComprobante),
@@ -98,28 +71,28 @@ export const makeApisperuAdapter = () => ({
         if (ruc) params.set('ruc', String(ruc));
 
         return callApisperu({
-            token,
+            token: credential,
             method: 'GET',
             path: `/invoice/status?${params.toString()}`
         });
     },
-    sendCreditNote: ({ token, payload }) => isDemoMode()
+    sendCreditNote: ({ token, payload }) => isLegacyPhase2DemoMode()
         ? { hash: 'DEMO-NOTE-HASH', sunatResponse: { success: true, cdrResponse: { accepted: true, code: '0', description: 'Aceptado (DEMO)' } } }
         : callApisperu({ token, method: 'POST', path: '/note/send', body: payload }),
-    sendVoided: ({ token, payload }) => isDemoMode()
+    sendVoided: ({ token, payload }) => isLegacyPhase2DemoMode()
         ? { hash: 'DEMO-VOIDED-HASH', sunatResponse: { success: true, ticket: `DEMO-VOIDED-${Date.now()}` } }
         : callApisperu({ token, method: 'POST', path: '/voided/send', body: payload }),
-    getVoidedStatus: ({ token, ticket, ruc }) => isDemoMode()
+    getVoidedStatus: ({ token, ticket, ruc }) => isLegacyPhase2DemoMode()
         ? { success: true, cdrResponse: { accepted: true, code: '0', description: 'Baja aceptada (DEMO)' } }
         : callApisperu({
         token,
         method: 'GET',
         path: `/voided/status?ticket=${encodeURIComponent(ticket)}&ruc=${encodeURIComponent(ruc)}`
     }),
-    sendSummary: ({ token, payload }) => isDemoMode()
+    sendSummary: ({ token, payload }) => isLegacyPhase2DemoMode()
         ? { hash: 'DEMO-SUMMARY-HASH', sunatResponse: { success: true, ticket: `DEMO-SUMMARY-${Date.now()}` } }
         : callApisperu({ token, method: 'POST', path: '/summary/send', body: payload }),
-    getSummaryStatus: ({ token, ticket, ruc }) => isDemoMode()
+    getSummaryStatus: ({ token, ticket, ruc }) => isLegacyPhase2DemoMode()
         ? { success: true, cdrResponse: { accepted: true, code: '0', description: 'Resumen aceptado (DEMO)' } }
         : callApisperu({
         token,

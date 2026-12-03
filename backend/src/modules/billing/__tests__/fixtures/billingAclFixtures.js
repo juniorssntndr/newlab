@@ -67,7 +67,8 @@ export const issueProviderResponseFixture = {
     sunatResponse: {
         success: true,
         cdrResponse: {
-            id: 'TICKET-123'
+            id: 'TICKET-123',
+            code: 0
         }
     },
     links: {
@@ -78,6 +79,7 @@ export const issueProviderResponseFixture = {
 
 export const statusProviderResponseFixture = {
     estadoCpe: 'ACEPTADO',
+    cdrResponse: { code: 0 },
     sunatTicket: 'TICKET-123',
     links: {
         pdf: 'https://cdn.example.com/invoice.pdf',

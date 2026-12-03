@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { logger } from '../../lib/logger.js';
+import { isActiveHabidoRuc } from '../../modules/identity/fiscalRucVerification.js';
 
 const IDENTITY_BASE = 'https://dniruc.apisperu.com/api/v1';
 const DEFAULT_TTL_MS = 60 * 60 * 1000; // 1 hour
@@ -139,8 +140,7 @@ function normalizeDni(raw) {
 function normalizeRuc(raw) {
     const estado = raw.estado || '';
     const condicion = raw.condicion || '';
-    const isActiveHabido = estado.toLowerCase().includes('activo') &&
-        condicion.toLowerCase().includes('habido');
+    const isActiveHabido = isActiveHabidoRuc(estado, condicion);
     return {
         documentType: '6',
         documentNumber: raw.ruc || raw.numeroDocumento || '',
@@ -154,6 +154,7 @@ function normalizeRuc(raw) {
         provincia: raw.provincia || null,
         distrito: raw.distrito || null,
         isActiveHabido,
+        source: 'apisperu',
         raw,
     };
 }

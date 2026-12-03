@@ -18,7 +18,9 @@ import { useDeleteFinanceMovementMutation } from '../modules/finance/mutations/u
 import { useRegisterPaymentMutation } from '../modules/finance/mutations/useRegisterPaymentMutation.js';
 import { useRegisterConsolidatedPaymentMutation } from '../modules/finance/mutations/useRegisterConsolidatedPaymentMutation.js';
 import { useCreateInvoiceMutation } from '../modules/billing/mutations/useCreateInvoiceMutation.js';
-import { syncInvoice } from '../modules/billing/api/billingApi.js';
+import { downloadFiscalArchive, findFiscalComprobante, syncInvoice } from '../modules/billing/api/billingApi.js';
+import { fiscalIssueDate } from '../modules/billing/fiscalPrint.js';
+import { consultarRUC } from '../modules/identity/api/identityApi.js';
 import { useEmpresaFiscalQuery } from '../modules/billing/queries/useEmpresaFiscalQuery.js';
 import {
     useOpenCashSessionMutation,
@@ -34,7 +36,6 @@ import ReceiptAttachmentField from '../components/finance/ReceiptAttachmentField
 import ReceiptPreviewModal from '../components/finance/ReceiptPreviewModal.jsx';
 import IncomeVoucherModal from '../components/finance/IncomeVoucherModal.jsx';
 import { downloadFinancialHtmlReport } from '../utils/financialHtmlReportGenerator.js';
-import { generateReceiptHash } from '../utils/sunatReceipt.js';
 import { CATEGORIA_GASTO_LABELS, formatCategoriaGasto } from '../constants/financeCategories.js';
 import '../styles/caja-gastos.css';
 
@@ -585,7 +586,7 @@ const MovementFormFields = ({ form, setForm, categoryOptions, defaultCategory, m
 };
 
 const CajaGastos = () => {
-    const { user } = useAuth();
+    const { user, getHeaders } = useAuth();
     const isAdmin = user?.tipo === 'admin';
     const { data: empresaFiscal } = useEmpresaFiscalQuery();
 
@@ -624,6 +625,36 @@ const CajaGastos = () => {
     const [ticketComprobanteTipo, setTicketComprobanteTipo] = useState('nota'); // 'nota' | 'boleta' | 'factura'
     const [ticketDocIdentidad, setTicketDocIdentidad] = useState('');
     const [ticketRazonSocial, setTicketRazonSocial] = useState('');
+    const [fiscalLookup, setFiscalLookup] = useState(null);
+    const [fiscalLookupAttempt, setFiscalLookupAttempt] = useState(0);
+    const fiscalRuc = ticketDocIdentidad.trim();
+    const currentFiscalLookup = fiscalLookup?.ruc === fiscalRuc ? fiscalLookup : null;
+    const fiscalRecipient = currentFiscalLookup?.data;
+
+    useEffect(() => {
+        if (ticketComprobanteTipo !== 'factura' || !/^\d{11}$/.test(fiscalRuc)) return;
+        const controller = new AbortController();
+        setFiscalLookup({ ruc: fiscalRuc, loading: true });
+        consultarRUC({ ruc: fiscalRuc, headers: getHeaders(), verify: true, signal: controller.signal })
+            .then((data) => {
+                if (controller.signal.aborted) return;
+                if (data.source === 'local' || String(data.documentNumber).trim() !== fiscalRuc || !data.razonSocial?.trim()) {
+                    setFiscalLookup({ ruc: fiscalRuc, error: 'La consulta fiscal no confirmó los datos de este RUC.' });
+                } else if (!data.isActiveHabido) {
+                    setFiscalLookup({ ruc: fiscalRuc, error: `RUC ${data.estado || 'sin estado'} / ${data.condicion || 'sin condición'}.` });
+                } else {
+                    setFiscalLookup({ ruc: fiscalRuc, data });
+                }
+            })
+            .catch((error) => {
+                if (controller.signal.aborted) return;
+                const message = error.code === 'DOCUMENT_NOT_FOUND'
+                    ? 'El RUC no figura en la consulta fiscal.'
+                    : 'La consulta fiscal no está disponible. Intenta nuevamente.';
+                setFiscalLookup({ ruc: fiscalRuc, error: message });
+            });
+        return () => controller.abort();
+    }, [ticketComprobanteTipo, fiscalRuc, getHeaders, fiscalLookupAttempt]);
     const [ticketDocManuallyEdited, setTicketDocManuallyEdited] = useState(false);
     const [ticketRazonSocialManuallyEdited, setTicketRazonSocialManuallyEdited] = useState(false);
 
@@ -637,28 +668,23 @@ const CajaGastos = () => {
 
     const ticketSheetData = useMemo(() => {
         if (!cobroExitosoTicket) return null;
-        const tipo = cobroExitosoTicket.comprobanteTipo;
-        const tipoCodigo = tipo === 'factura' ? '01' : (tipo === 'boleta' ? '03' : '00');
-        const isFiscal = ['factura', 'boleta', '01', '03'].includes(tipo);
         const subtotal = parseFloat(cobroExitosoTicket.subtotal || 0);
         const totalCobrado = parseFloat(cobroExitosoTicket.totalCobrado || 0);
         const descuento = parseFloat(cobroExitosoTicket.descuento || 0);
         const totalVenta = Math.max(0, Math.round((subtotal - descuento) * 100) / 100);
-        const baseGravada = isFiscal ? Math.round((totalVenta / 1.18) * 100) / 100 : 0;
-        const totalIgv = isFiscal ? Math.round((totalVenta - baseGravada) * 100) / 100 : 0;
         const saldoRestante = parseFloat(cobroExitosoTicket.saldoRestante || 0);
 
         return {
             comprobante: {
-                tipo_comprobante: tipoCodigo,
-                serie: isFiscal ? (tipo === 'factura' ? (empresaFiscal?.serie_factura || 'F001') : (empresaFiscal?.serie_boleta || 'B001')) : 'NV01',
+                tipo_comprobante: '00',
+                serie: 'NV01',
                 correlativo: cobroExitosoTicket.ticketNumero || '00000001',
                 fecha_emision: cobroExitosoTicket.fecha,
                 receptor_tipo_doc: (cobroExitosoTicket.docIdentidad || '').length === 11 ? '6' : '1',
                 receptor_documento: cobroExitosoTicket.docIdentidad || '',
                 receptor_razon_social: cobroExitosoTicket.razonSocial || 'Cliente General',
-                total_gravada: baseGravada,
-                total_igv: totalIgv,
+                total_gravada: 0,
+                total_igv: 0,
                 total_venta: totalVenta,
                 total_cobrado: totalCobrado,
                 subtotal_original: subtotal,
@@ -674,8 +700,7 @@ const CajaGastos = () => {
                             ? 'TARJETA (POS)'
                             : 'TRANSFERENCIA INTERBANCARIA'),
                 referencia: cobroExitosoTicket.referencia || '',
-                responsable: cobroExitosoTicket.responsable || 'Caja Central',
-                hash_cpe: cobroExitosoTicket.hash || generateReceiptHash(`${cobroExitosoTicket.ticketNumero}-${totalCobrado}`)
+                responsable: cobroExitosoTicket.responsable || 'Caja Central'
             },
             emisor: {
                 ruc: empresaFiscal?.ruc || '20616033973',
@@ -1511,12 +1536,22 @@ const CajaGastos = () => {
         try {
             setSyncingInvoiceId(invoiceId);
             const res = await syncInvoice({ invoiceId });
-            toast.success(res.message || 'Comprobante sincronizado con SUNAT.');
+            if (res.status === 'aceptado') toast.success('Comprobante aceptado por SUNAT.');
+            else if (res.status === 'rechazado') toast.error(res.message || 'Comprobante rechazado por SUNAT.');
+            else toast(res.message || 'Pendiente de confirmación por SUNAT.');
             facturacionQuery.refetch();
         } catch (error) {
             toast.error(error.message || 'No se pudo sincronizar con SUNAT.');
         } finally {
             setSyncingInvoiceId(null);
+        }
+    };
+
+    const handleFiscalArchiveDownload = async (id, type) => {
+        try {
+            await downloadFiscalArchive({ id, type });
+        } catch (error) {
+            toast.error(error.message || 'No se pudo descargar el archivo fiscal.');
         }
     };
 
@@ -1790,16 +1825,25 @@ const CajaGastos = () => {
         setReporteModalOpen(true);
     };
 
-    const handleReprintMovement = (mov) => {
+    const handleReprintMovement = async (mov) => {
         const compTipo = mov.sustento_comprobante_tipo === '01' || (mov.sustento_numero && mov.sustento_numero.startsWith('F'))
             ? 'factura'
             : (mov.sustento_comprobante_tipo === '03' || (mov.sustento_numero && mov.sustento_numero.startsWith('B'))
                 ? 'boleta'
                 : 'nota');
-        const defaultPrefix = compTipo === 'factura' ? (empresaFiscal?.serie_factura || 'F001') : (compTipo === 'boleta' ? (empresaFiscal?.serie_boleta || 'B001') : 'NV01');
+        if (compTipo !== 'nota') {
+            try {
+                const fiscal = await findFiscalComprobante({ number: mov.sustento_numero, headers: getHeaders() });
+                if (fiscal) setActiveComprobantePrintId(fiscal.id);
+                else toast.error('No se encontró el comprobante fiscal asociado. Revisa Facturación SUNAT.');
+            } catch (error) {
+                toast.error(error.message || 'No se pudo consultar el comprobante fiscal.');
+            }
+            return;
+        }
         let ticketNum = (mov.sustento_numero || '').trim();
         if (!ticketNum || ticketNum.includes('TEST') || ticketNum.includes('-T')) {
-            ticketNum = `${defaultPrefix}-${String(mov.id).padStart(8, '0')}`;
+            ticketNum = `NV01-${String(mov.id).padStart(8, '0')}`;
         }
         const fechaStr = mov.fecha_movimiento 
             ? (String(mov.fecha_movimiento).includes('T') ? String(mov.fecha_movimiento).split('T')[0] : String(mov.fecha_movimiento))
@@ -1819,7 +1863,6 @@ const CajaGastos = () => {
         setCobroExitosoTicket({
             ticketNumero: ticketNum,
             fecha: fechaStr,
-            comprobanteTipo: compTipo,
             docIdentidad: mov.sustento_emisor_doc || '',
             razonSocial: mov.beneficiario || 'Cliente Directo',
             tipoFondo: mov.tipo_fondo || 'caja',
@@ -1840,8 +1883,7 @@ const CajaGastos = () => {
             descuento: 0,
             descuentoMotivo: '',
             totalCobrado: montoNum,
-            responsable: mov.creado_por_nombre || user?.nombre || 'Caja Central',
-            hash: generateReceiptHash(`${ticketNum}-${montoNum}`)
+            responsable: mov.creado_por_nombre || user?.nombre || 'Caja Central'
         });
         setTicketModalOpen(true);
     };
@@ -1866,16 +1908,16 @@ const CajaGastos = () => {
         }
 
         if (ticketComprobanteTipo === 'factura') {
-            const cleanRuc = (ticketDocIdentidad || '').trim();
-            if (cleanRuc.length !== 11) {
+            if (!/^\d{11}$/.test(fiscalRuc)) {
                 toast.error('Para emitir Factura electrónica, el receptor debe tener un RUC de 11 dígitos válido.');
                 return;
             }
-            if (!ticketRazonSocial || !ticketRazonSocial.trim()) {
-                toast.error('Para emitir Factura electrónica, ingrese la Razón Social de la empresa o clínica.');
+            if (!fiscalRecipient) {
+                toast.error('Verifica el RUC antes de emitir la factura.');
                 return;
             }
         }
+        const verifiedName = ticketComprobanteTipo === 'factura' ? fiscalRecipient.razonSocial : ticketRazonSocial?.trim();
 
         const count = selectedOrdersForPayment.length;
         const totalCobrar = orderPaymentSummary.totalCobrarHoy;
@@ -1936,7 +1978,7 @@ const CajaGastos = () => {
                 serie: ticketComprobanteTipo === 'factura' ? 'F001' : (ticketComprobanteTipo === 'boleta' ? 'B001' : 'NV01'),
                 numero: null,
                 docIdentidad: ticketDocIdentidad?.trim() || '',
-                razonSocial: ticketRazonSocial?.trim() || '',
+                razonSocial: verifiedName || '',
                 pdfUrl: null,
                 comprobanteId: null
             };
@@ -1950,11 +1992,12 @@ const CajaGastos = () => {
 
                     const invoicePayload = {
                         tipoComprobante: tipoCompCode,
+                        orderIds: orderPayments.filter((item) => item.monto > 0).map((item) => item.orderId),
                         billingData: {
                             client: {
                                 tipoDoc: ticketComprobanteTipo === 'factura' ? '6' : ((ticketDocIdentidad || '').length === 11 ? '6' : '1'),
                                 numDoc: ticketDocIdentidad?.trim() || primaryOrder.clinica_dni || primaryOrder.clinica_ruc || '',
-                                rznSocial: ticketRazonSocial?.trim() || primaryOrder.clinica_razon_social || primaryOrder.clinica_nombre || 'Cliente'
+                                rznSocial: verifiedName || primaryOrder.clinica_razon_social || primaryOrder.clinica_nombre || 'Cliente'
                             },
                             mtoOperGravadas: gravadaTotal,
                             mtoIGV: igvTotal,
@@ -1991,17 +2034,24 @@ const CajaGastos = () => {
                     if (invoiceRes) {
                         const serie = invoiceRes.serie || (tipoCompCode === '01' ? 'F001' : 'B001');
                         const correlativo = invoiceRes.correlativo;
-                        const numeroComp = invoiceRes.numero || (correlativo ? `${serie}-${String(correlativo).padStart(8, '0')}` : `${serie}-00000001`);
+                        const numeroComp = invoiceRes.numero || (correlativo ? `${serie}-${String(correlativo).padStart(8, '0')}` : null);
                         comprobanteInfo.serie = serie;
                         comprobanteInfo.numero = numeroComp;
                         comprobanteInfo.comprobanteId = invoiceRes.id || invoiceRes.invoiceId || null;
                         comprobanteInfo.pdfUrl = invoiceRes.pdf_url || invoiceRes.pdfUrl || null;
-                        comprobanteInfo.hashCpe = invoiceRes.hash_cpe || null;
                     }
                 } catch (invoiceErr) {
+                    if (invoiceErr.payload?.code === 'FISCAL_RUC_VERIFICATION_FAILED') {
+                        setFiscalLookup({ ruc: fiscalRuc, error: invoiceErr.message });
+                        throw invoiceErr;
+                    }
                     console.warn('[CajaGastos] Error emitiendo comprobante SUNAT consolidado:', invoiceErr);
                     toast.error(`Comprobante SUNAT: ${invoiceErr?.message || 'Error en emisión'}. Se registrará el cobro en caja.`);
                 }
+            }
+
+            if (!comprobanteInfo.comprobanteId) {
+                comprobanteInfo = { ...comprobanteInfo, tipo: 'nota', tipo_comprobante: '00', serie: 'NV01', numero: null, pdfUrl: null };
             }
 
             const metodoPago = createForm.tipo_fondo === 'caja'
@@ -2013,7 +2063,7 @@ const CajaGastos = () => {
                 ? `Cobro ${selectedOrdersForPayment[0].codigo} - ${primaryProd}`
                 : `Cobro de ${selectedOrdersForPayment.length} pedidos: ${selectedOrdersForPayment.map(p => p.codigo).join(', ')}`;
 
-            const clientName = ticketRazonSocial?.trim()
+            const clientName = verifiedName
                 || selectedOrdersForPayment[0]?.clinica_razon_social
                 || selectedOrdersForPayment[0]?.clinica_nombre
                 || 'Cliente';
@@ -2040,18 +2090,12 @@ const CajaGastos = () => {
             });
 
             const movimientoCreado = cobroResult?.data?.movimiento || cobroResult?.movimiento;
-            const defaultPrefix = ticketComprobanteTipo === 'factura'
-                ? (empresaFiscal?.serie_factura || 'F001')
-                : (ticketComprobanteTipo === 'boleta' ? (empresaFiscal?.serie_boleta || 'B001') : 'NV01');
+            const defaultPrefix = comprobanteInfo.serie;
             const finalTicketNumero = comprobanteInfo.numero || movimientoCreado?.sustento_numero || `${defaultPrefix}-${String(movimientoCreado?.id || Date.now().toString().slice(-6)).padStart(8, '0')}`;
 
             const snapshotTicket = {
                 ticketNumero: finalTicketNumero,
                 fecha: new Date(),
-                comprobanteTipo: ticketComprobanteTipo,
-                comprobanteId: comprobanteInfo.comprobanteId || null,
-                emitidoSunat: Boolean(comprobanteInfo.comprobanteId || (comprobanteInfo.numero && ['factura', 'boleta'].includes(ticketComprobanteTipo))),
-                pdfUrl: comprobanteInfo.pdfUrl || null,
                 docIdentidad: ticketDocIdentidad,
                 razonSocial: clientName,
                 tipoFondo: createForm.tipo_fondo,
@@ -2073,13 +2117,19 @@ const CajaGastos = () => {
                 descuentoMotivo: globalDiscountMotivo,
                 totalCobrado: totalCobrar,
                 saldoRestante: orderPaymentSummary.totalSaldoRestante,
-                responsable: user?.nombre || 'Administración',
-                hash: generateReceiptHash(`${finalTicketNumero}-${totalCobrar}`)
+                responsable: user?.nombre || 'Administración'
             };
-            setCobroExitosoTicket(snapshotTicket);
-            setTicketModalOpen(true);
+            const openPaymentDocument = () => {
+                if (comprobanteInfo.comprobanteId) {
+                    setActiveComprobantePrintId(comprobanteInfo.comprobanteId);
+                } else {
+                    setCobroExitosoTicket(snapshotTicket);
+                    setTicketModalOpen(true);
+                }
+            };
+            openPaymentDocument();
 
-            const tipoLabel = ticketComprobanteTipo === 'factura' ? 'Factura' : (ticketComprobanteTipo === 'boleta' ? 'Boleta' : 'Nota');
+            const tipoLabel = comprobanteInfo.tipo === 'factura' ? 'Factura' : (comprobanteInfo.tipo === 'boleta' ? 'Boleta' : 'Nota');
             const toastMessage = orderPaymentSummary.hasPartial
                 ? `Cobro de ${formatCurrency(totalCobrar)} registrado (${tipoLabel}). Queda saldo pendiente de ${formatCurrency(orderPaymentSummary.totalSaldoRestante)}.`
                 : `Cobro de ${formatCurrency(totalCobrar)} registrado (${tipoLabel}) para ${count} pedido(s).`;
@@ -2094,11 +2144,11 @@ const CajaGastos = () => {
                                 className="btn btn-primary btn-sm"
                                 onClick={() => {
                                     toast.dismiss(t.id);
-                                    setTicketModalOpen(true);
+                                    openPaymentDocument();
                                 }}
                                 style={{ fontSize: '0.78rem', padding: '3px 8px' }}
                             >
-                                <i className="bi bi-printer" style={{ marginRight: '4px' }}></i> Ver Ticket
+                                <i className="bi bi-printer" style={{ marginRight: '4px' }}></i> {comprobanteInfo.comprobanteId ? 'Ver comprobante' : 'Ver ticket'}
                             </button>
                             <button
                                 type="button"
@@ -2109,7 +2159,7 @@ const CajaGastos = () => {
                                 }}
                                 style={{ fontSize: '0.78rem', padding: '3px 8px' }}
                             >
-                                <i className="bi bi-receipt" style={{ marginRight: '4px' }}></i> Emitir SUNAT
+                                <i className="bi bi-receipt" style={{ marginRight: '4px' }}></i> Facturación SUNAT
                             </button>
                         </div>
                     </div>
@@ -2499,31 +2549,49 @@ const CajaGastos = () => {
                                         {ticketComprobanteTipo === 'factura' && (
                                             <div className="expense-fiscal-fields" style={{ display: 'grid', gridTemplateColumns: '125px 1fr', gap: '8px' }}>
                                                 <div className="form-group" style={{ marginBottom: 0 }}>
-                                                    <label className="form-label" style={{ fontSize: '0.75rem' }}>RUC (11 dígitos)</label>
+                                                    <label htmlFor="cash-invoice-ruc" className="form-label" style={{ fontSize: '0.75rem' }}>RUC (11 dígitos)</label>
                                                     <input
+                                                        id="cash-invoice-ruc"
                                                         type="text"
+                                                        inputMode="numeric"
+                                                        aria-describedby="cash-ruc-lookup-status"
                                                         className="form-input form-input-sm"
                                                         placeholder="20XXXXXXXXX"
                                                         maxLength={11}
                                                         value={ticketDocIdentidad}
                                                         onChange={(e) => {
-                                                            setTicketDocIdentidad(e.target.value);
+                                                            const ruc = e.target.value.replace(/\D/g, '');
+                                                            if (ruc === ticketDocIdentidad) return;
+                                                            setFiscalLookup(null);
+                                                            setTicketRazonSocial('');
+                                                            setTicketDocIdentidad(ruc);
                                                             setTicketDocManuallyEdited(true);
                                                         }}
                                                     />
                                                 </div>
                                                 <div className="form-group" style={{ marginBottom: 0 }}>
-                                                    <label className="form-label" style={{ fontSize: '0.75rem' }}>Razón Social / Clínica</label>
+                                                    <label htmlFor="cash-invoice-legal-name" className="form-label" style={{ fontSize: '0.75rem' }}>Razón social</label>
                                                     <input
+                                                        id="cash-invoice-legal-name"
                                                         type="text"
                                                         className="form-input form-input-sm"
-                                                        placeholder="Razón Social de la Clínica"
-                                                        value={ticketRazonSocial}
-                                                        onChange={(e) => {
-                                                            setTicketRazonSocial(e.target.value);
-                                                            setTicketRazonSocialManuallyEdited(true);
-                                                        }}
+                                                        placeholder="Se obtiene al verificar el RUC"
+                                                        value={fiscalRecipient?.razonSocial || ''}
+                                                        readOnly
                                                     />
+                                                </div>
+                                                <div style={{ gridColumn: '1 / -1' }}>
+                                                    <small id="cash-ruc-lookup-status" role="status">
+                                                        {currentFiscalLookup?.loading ? 'Verificando RUC…' :
+                                                            currentFiscalLookup?.error || (fiscalRecipient ? 'RUC verificado · Activo y habido' : 'Ingresa los 11 dígitos para verificar el RUC.')}
+                                                    </small>
+                                                    {fiscalRecipient?.direccion && <div><small>{fiscalRecipient.direccion}</small></div>}
+                                                    {fiscalRecipient?.ubigeo && <div><small>Ubigeo {Array.isArray(fiscalRecipient.ubigeo) ? fiscalRecipient.ubigeo[0] : fiscalRecipient.ubigeo}</small></div>}
+                                                    {currentFiscalLookup?.error && (
+                                                        <button type="button" className="btn btn-ghost btn-xs" onClick={() => setFiscalLookupAttempt((attempt) => attempt + 1)}>
+                                                            Volver a consultar
+                                                        </button>
+                                                    )}
                                                 </div>
                                             </div>
                                         )}
@@ -2834,7 +2902,7 @@ const CajaGastos = () => {
                                     <button
                                         type="submit"
                                         className="btn btn-primary expenses-submit-btn"
-                                        disabled={incomeReceiptUploading || isSubmittingCobro || registerConsolidatedPaymentMutation.isPending || createInvoiceMutation.isPending || registerPaymentMutation.isPending || selectedOrdersForPayment.length === 0}
+                                        disabled={incomeReceiptUploading || isSubmittingCobro || registerConsolidatedPaymentMutation.isPending || createInvoiceMutation.isPending || registerPaymentMutation.isPending || selectedOrdersForPayment.length === 0 || (ticketComprobanteTipo === 'factura' && !fiscalRecipient)}
                                     >
                                         <i className="bi bi-check-circle" aria-hidden="true" style={{ marginRight: '6px' }}></i>
                                         {(isSubmittingCobro || registerConsolidatedPaymentMutation.isPending || createInvoiceMutation.isPending || registerPaymentMutation.isPending)
@@ -4318,7 +4386,7 @@ const CajaGastos = () => {
                                         <tbody>
                                             {list.map((c) => (
                                                 <tr key={c.id}>
-                                                    <td>{formatDateShort(c.fecha_emision || c.created_at)}</td>
+                                                    <td>{formatDateShort(fiscalIssueDate(c.fecha_emision))}</td>
                                                     <td>
                                                         <span className="badge badge-outline">
                                                             {c.tipo_comprobante === '01' ? 'Factura' : 'Boleta'}
@@ -4351,10 +4419,14 @@ const CajaGastos = () => {
                                                         <strong style={{ fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>{formatCurrency(c.total_venta)}</strong>
                                                     </td>
                                                     <td>
-                                                        {c.estado_sunat === 'aceptado' ? (
+                                                        {c.aceptacion_fiscal_confirmada ? (
                                                             <span className="badge" style={{ background: '#e6f4ea', color: '#137333' }}>
                                                                 <i className="bi bi-check-circle-fill" style={{ marginRight: 4 }}></i> Aceptado
                                                             </span>
+                                                        ) : c.estado_sunat === 'registrado_sol' ? (
+                                                            <span className="badge">Registrado desde SOL</span>
+                                                        ) : c.estado_sunat === 'anulado' ? (
+                                                            <span className="badge">Anulado</span>
                                                         ) : c.estado_sunat === 'rechazado' ? (
                                                             <span className="badge" style={{ background: '#fce8e6', color: '#c5221f' }}>
                                                                 <i className="bi bi-x-circle-fill" style={{ marginRight: 4 }}></i> Rechazado
@@ -4365,7 +4437,7 @@ const CajaGastos = () => {
                                                             </span>
                                                         ) : (
                                                             <span className="badge" style={{ background: '#e0f2fe', color: '#0369a1' }}>
-                                                                <i className="bi bi-clock-history" style={{ marginRight: 4 }}></i> En cola SUNAT
+                                                                <i className="bi bi-clock-history" style={{ marginRight: 4 }}></i> Por verificar
                                                             </span>
                                                         )}
                                                     </td>
@@ -4380,30 +4452,34 @@ const CajaGastos = () => {
                                                             >
                                                                 <i className="bi bi-printer-fill" aria-hidden="true"></i> Imprimir
                                                             </button>
-                                                            {['error', 'generado'].includes(c.estado_sunat) && (
+                                                            {!c.aceptacion_fiscal_confirmada && ['aceptado', 'error', 'generado'].includes(c.estado_sunat) && (
                                                                 <button
                                                                     type="button"
                                                                     className="btn btn-sm btn-outline-primary"
                                                                     onClick={() => handleSyncComprobante(c.id)}
                                                                     disabled={syncingInvoiceId === c.id}
-                                                                    title="Consultar estado o reintentar envío a SUNAT"
+                                                                    title="Consultar el estado del folio en SUNAT"
                                                                     style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '0.72rem', padding: '3px 8px' }}
                                                                 >
                                                                     <i className={`bi bi-arrow-clockwise ${syncingInvoiceId === c.id ? 'spin' : ''}`}></i>
-                                                                    {syncingInvoiceId === c.id ? 'Sincronizando...' : 'Reintentar'}
+                                                                    {syncingInvoiceId === c.id ? 'Consultando…' : 'Consultar estado'}
                                                                 </button>
                                                             )}
-                                                            {c.pdf_url && (
+                                                            {c.pdf_url && c.aceptacion_fiscal_confirmada && (
                                                                 <a href={c.pdf_url} target="_blank" rel="noreferrer" className="btn btn-sm btn-ghost" title="Descargar PDF">
                                                                     <i className="bi bi-file-pdf" style={{ color: '#d32f2f' }}></i> PDF
                                                                 </a>
                                                             )}
-                                                            {c.xml_url && (
+                                                            {c.tiene_xml_archivado ? (
+                                                                <button type="button" className="btn btn-sm btn-ghost" onClick={() => handleFiscalArchiveDownload(c.id, 'xml')}>Descargar XML</button>
+                                                            ) : c.xml_url && c.aceptacion_fiscal_confirmada && (
                                                                 <a href={c.xml_url} target="_blank" rel="noreferrer" className="btn btn-sm btn-ghost" title="Descargar XML">
                                                                     <i className="bi bi-file-code" style={{ color: '#1976d2' }}></i> XML
                                                                 </a>
                                                             )}
-                                                            {c.cdr_url && (
+                                                            {c.tiene_cdr_archivado ? (
+                                                                <button type="button" className="btn btn-sm btn-ghost" onClick={() => handleFiscalArchiveDownload(c.id, 'cdr')}>Descargar CDR</button>
+                                                            ) : c.cdr_url && c.aceptacion_fiscal_confirmada && (
                                                                 <a href={c.cdr_url} target="_blank" rel="noreferrer" className="btn btn-sm btn-ghost" title="Descargar CDR">
                                                                     <i className="bi bi-file-check" style={{ color: '#388e3c' }}></i> CDR
                                                                 </a>
@@ -6054,24 +6130,6 @@ const CajaGastos = () => {
                             Cerrar
                         </button>
                         <div style={{ display: 'flex', gap: '8px' }}>
-                            {['boleta', 'factura'].includes(cobroExitosoTicket?.comprobanteTipo) && (
-                                (cobroExitosoTicket?.emitidoSunat || cobroExitosoTicket?.comprobanteId) ? (
-                                    <span className="badge" style={{ background: '#e6f4ea', color: '#137333', display: 'inline-flex', alignItems: 'center', gap: '5px', padding: '6px 10px', fontWeight: 600 }}>
-                                        <i className="bi bi-check-circle-fill"></i> Emitido a SUNAT
-                                    </span>
-                                ) : (
-                                    <button
-                                        type="button"
-                                        className="btn btn-secondary btn-sm"
-                                        onClick={() => {
-                                            setTicketModalOpen(false);
-                                            handleTabChange('facturacion');
-                                        }}
-                                    >
-                                        <i className="bi bi-file-earmark-text"></i> Facturar SUNAT
-                                    </button>
-                                )
-                            )}
                             <button
                                 type="button"
                                 className="btn btn-primary btn-sm"

@@ -235,7 +235,7 @@ export default function FacturarPedido() {
             setConsultando(true);
             const data = isDni
                 ? await consultarDNI({ dni: num, headers: getHeaders() })
-                : await consultarRUC({ ruc: num, headers: getHeaders() });
+                : await consultarRUC({ ruc: num, headers: getHeaders(), verify: tipoComprobante === '01' });
 
             const nombreCompleto = isDni
                 ? ([data.nombres, data.apellidoPaterno, data.apellidoMaterno].filter(Boolean).join(' ').trim() || data.fullName || '')
@@ -347,8 +347,8 @@ export default function FacturarPedido() {
         }
 
         const rucNoApto = consultaDocumento?.tipo === 'ruc' && consultaDocumento.numero === documento && (
-            (consultaDocumento.estado && !String(consultaDocumento.estado).toUpperCase().includes('ACTIVO'))
-            || (consultaDocumento.condicion && !String(consultaDocumento.condicion).toUpperCase().includes('HABIDO'))
+            (consultaDocumento.estado && String(consultaDocumento.estado).trim().toUpperCase() !== 'ACTIVO')
+            || (consultaDocumento.condicion && String(consultaDocumento.condicion).trim().toUpperCase() !== 'HABIDO')
         );
         if (rucNoApto) {
             toast.error(`El RUC figura ${consultaDocumento.estado || ''} / ${consultaDocumento.condicion || ''}. Verifica antes de emitir.`);
@@ -396,11 +396,14 @@ export default function FacturarPedido() {
             const result = await createInvoiceMutation.mutateAsync({ orderId: primaryOrderId, payload });
 
             setConfirmModalOpen(false);
-            idempotencyKeyRef.current = null;
-            toast.success('Comprobante emitido.');
+            const accepted = result?.aceptacion_fiscal_confirmada === true;
+            if (accepted) {
+                idempotencyKeyRef.current = null;
+                toast.success('Comprobante aceptado por SUNAT.');
+            }
             setResultModal({
                 open: true,
-                status: 'aceptado',
+                status: accepted ? 'aceptado' : 'no_confirmado',
                 data: {
                     serie: result?.serie,
                     correlativo: result?.correlativo,
@@ -412,6 +415,7 @@ export default function FacturarPedido() {
                     cdrUrl: result?.cdr_url,
                     requestId: result?.requestId || null,
                     comprobanteId: result?.id || null,
+                    message: accepted ? undefined : 'Consulta este folio desde el historial de facturación antes de volver a emitir.',
                     isDemoAsset: !!(result?.pdf_url && (result.pdf_url.includes('/demo/') || result.pdf_url.includes('demo.apisperu'))),
                 },
             });
@@ -443,10 +447,10 @@ export default function FacturarPedido() {
     };
 
     const handleResultClose = () => {
-        const wasAcepted = resultModal.status === 'aceptado';
+        const hasRegisteredInvoice = resultModal.status === 'aceptado' || Boolean(resultModal.data.comprobanteId);
         setResultModal({ open: false, status: 'aceptado', data: {} });
-        if (wasAcepted) {
-            if (isMultiOrder) {
+        if (hasRegisteredInvoice) {
+            if (isMultiOrder || resultModal.status === 'no_confirmado') {
                 navigate('/caja-gastos?tab=facturacion');
             } else {
                 navigate(`/finanzas/${orderIds[0]}`);
@@ -503,7 +507,7 @@ export default function FacturarPedido() {
             <BillingResultModal
                 open={resultModal.open}
                 onClose={handleResultClose}
-                onRetry={resultModal.status === 'no_confirmado' ? handleRetryEmit : undefined}
+                onRetry={resultModal.status === 'no_confirmado' && !resultModal.data.comprobanteId ? handleRetryEmit : undefined}
                 status={resultModal.status}
                 {...resultModal.data}
             />

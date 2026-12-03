@@ -61,7 +61,9 @@ router.get('/dni/:numero', authenticateToken, requireRole('admin', 'operador', '
 
 router.get('/ruc/:numero', authenticateToken, requireRole('admin', 'operador', 'tecnico'), async (req, res) => {
     try {
-        const data = await lookupWithLocalFallback(req.app.locals.pool, 'ruc', req.params.numero);
+        const data = req.query.verificar === '1'
+            ? await apisperuIdentityAdapter.lookupRuc(req.params.numero)
+            : await lookupWithLocalFallback(req.app.locals.pool, 'ruc', req.params.numero);
         res.json(data);
     } catch (err) {
         const { status, body } = errorResponse(err, 'ruc');

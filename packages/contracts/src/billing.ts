@@ -16,6 +16,9 @@ export interface PedidoBillingSnapshotDto {
   customerAddress?: {
     ubigeo?: string;
     direccion?: string;
+    departamento?: string;
+    provincia?: string;
+    distrito?: string;
   };
   status: OrderStatus;
   paymentStatus: PaymentStatus;

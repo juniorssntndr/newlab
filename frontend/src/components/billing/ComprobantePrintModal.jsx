@@ -4,6 +4,8 @@ import Modal from '../Modal.jsx';
 import ComprobantePrintSheet from './ComprobantePrintSheet.jsx';
 import { fetchComprobantePrint } from '../../modules/billing/api/billingApi.js';
 import { useAuth } from '../../state/AuthContext.jsx';
+import { fiscalIssueDate, fiscalPrintIssue } from '../../modules/billing/fiscalPrint.js';
+import { buildSunatQRPayload, generateQRCodeDataUrl } from '../../utils/sunatReceipt.js';
 
 const FORMAT_OPTIONS = [
     {
@@ -29,9 +31,6 @@ const FORMAT_OPTIONS = [
     },
 ];
 
-const isDemoUrl = (url) =>
-    !!url && (url.includes('/demo/') || url.includes('demo.apisperu') || url.includes('apisperu.com/demo'));
-
 /**
  * ComprobantePrintModal
  *
@@ -53,16 +52,38 @@ const ComprobantePrintModal = ({ open, onClose, comprobanteId }) => {
         if (!open || !comprobanteId) return;
         let cancelled = false;
         setLoading(true);
+        setPrintData(null);
         setError(null);
         fetchComprobantePrint({ id: comprobanteId, headers: getHeaders() })
-            .then((data) => { if (!cancelled) setPrintData(data); })
+            .then(async (data) => {
+                const c = data.comprobante;
+                if (!fiscalPrintIssue(data)) {
+                    const payload = buildSunatQRPayload({
+                        rucEmisor: data.emisor.ruc,
+                        tipoComprobante: c.tipo_comprobante,
+                        serie: c.serie,
+                        correlativo: String(c.correlativo),
+                        fecha: fiscalIssueDate(c.fecha_emision),
+                        igv: c.total_igv,
+                        total: c.total_venta,
+                        tipoDocReceptor: c.receptor_tipo_doc,
+                        numDocReceptor: c.receptor_documento,
+                        hash: c.hash_cpe.trim()
+                    });
+                    const qr = await generateQRCodeDataUrl(payload, { width: 140, margin: 4, errorCorrectionLevel: 'Q' });
+                    data = { ...data, comprobante: { ...c, qr_data_url: qr } };
+                }
+                if (!cancelled) setPrintData(data);
+            })
             .catch((err) => { if (!cancelled) setError(err.message || 'Error al cargar datos de impresión.'); })
             .finally(() => { if (!cancelled) setLoading(false); });
         return () => { cancelled = true; };
     }, [open, comprobanteId, getHeaders]);
 
+    const printIssue = printData ? fiscalPrintIssue(printData) || (!printData.comprobante.qr_data_url ? 'No se pudo generar el QR fiscal.' : '') : '';
+
     const handlePrint = useCallback(() => {
-        if (!printRootRef.current) return;
+        if (!printRootRef.current || !printData || printIssue || loading) return;
         setPrinting(true);
         document.body.classList.add(`cpe-printing--${format}`);
         printRootRef.current.style.display = 'block';
@@ -76,14 +97,15 @@ const ComprobantePrintModal = ({ open, onClose, comprobanteId }) => {
                 setPrinting(false);
             }, 500);
         });
-    }, [format]);
+    }, [format, loading, printData, printIssue]);
 
     const assets = printData?.assets || {};
     const comprobante = printData?.comprobante || {};
 
-    const hasPdf = !!comprobante.pdf_url && !assets.isDemoAsset;
-    const hasXml = !!comprobante.xml_url && !assets.isDemoAsset;
-    const hasCdr = !!comprobante.cdr_url && !assets.isDemoAsset;
+    const canDownload = comprobante.aceptacion_fiscal_confirmada === true && !assets.isDemoAsset;
+    const hasPdf = canDownload && Boolean(comprobante.pdf_url);
+    const hasXml = canDownload && Boolean(comprobante.xml_url);
+    const hasCdr = canDownload && Boolean(comprobante.cdr_url);
 
     return (
         <>
@@ -100,7 +122,7 @@ const ComprobantePrintModal = ({ open, onClose, comprobanteId }) => {
                             type="button"
                             className="btn btn-primary"
                             onClick={handlePrint}
-                            disabled={!printData || loading || printing}
+                            disabled={!printData || loading || printing || Boolean(printIssue)}
                         >
                             {printing ? (
                                 <><i className="bi bi-hourglass-split" aria-hidden="true" /> Imprimiendo...</>
@@ -164,6 +186,9 @@ const ComprobantePrintModal = ({ open, onClose, comprobanteId }) => {
                             <i className="bi bi-exclamation-circle-fill" aria-hidden="true" /> {error}
                         </div>
                     )}
+                    {printIssue && !loading && (
+                        <div className="alert alert-warning" role="status">{printIssue}</div>
+                    )}
 
                     {/* Vista previa compacta del comprobante */}
                     {printData && !loading && (
@@ -213,8 +238,7 @@ const ComprobantePrintModal = ({ open, onClose, comprobanteId }) => {
                                     lineHeight: 1.4,
                                 }}>
                                     <i className="bi bi-exclamation-triangle-fill" aria-hidden="true" style={{ color: '#d97706', marginRight: '6px' }} />
-                                    En modo mock los enlaces PDF/XML/CDR de APISPERU son de demostración. En producción
-                                    {' '}(<code style={{ fontSize: '0.75rem' }}>APISPERU_MOCK=false</code>) se usarán los archivos reales de SUNAT.
+                                    Este folio corresponde a una demostración. Revisa el historial para conciliarlo.
                                 </div>
                             )}
 
@@ -226,7 +250,7 @@ const ComprobantePrintModal = ({ open, onClose, comprobanteId }) => {
                                         rel="noreferrer"
                                         className="btn btn-ghost btn-sm"
                                     >
-                                        <i className="bi bi-file-earmark-pdf-fill" aria-hidden="true" /> PDF proveedor
+                                        <i className="bi bi-file-earmark-pdf-fill" aria-hidden="true" /> PDF del proveedor
                                     </a>
                                 )}
                                 {hasXml && (
@@ -249,14 +273,9 @@ const ComprobantePrintModal = ({ open, onClose, comprobanteId }) => {
                                         <i className="bi bi-shield-check" aria-hidden="true" /> CDR
                                     </a>
                                 )}
-                                {assets.isDemoAsset && (
+                                {canDownload && !hasPdf && (
                                     <span style={{ fontSize: '0.82rem', color: 'var(--color-text-secondary)' }}>
-                                        PDF/XML/CDR externos no disponibles en mock. Usa <strong>Imprimir</strong> arriba.
-                                    </span>
-                                )}
-                                {!assets.isDemoAsset && !hasPdf && !hasXml && !hasCdr && (
-                                    <span style={{ fontSize: '0.82rem', color: 'var(--color-text-secondary)' }}>
-                                        <i className="bi bi-dash-circle" aria-hidden="true" /> Sin archivos externos disponibles.
+                                        <i className="bi bi-dash-circle" aria-hidden="true" /> No hay un PDF del proveedor asociado a este comprobante.
                                     </span>
                                 )}
                             </div>
@@ -266,7 +285,7 @@ const ComprobantePrintModal = ({ open, onClose, comprobanteId }) => {
             </Modal>
 
             {/* Portal de impresión: siempre en el DOM, se hace visible al imprimir */}
-            {createPortal(
+            {open && createPortal(
                 <div
                     id="cpe-print-root"
                     ref={printRootRef}

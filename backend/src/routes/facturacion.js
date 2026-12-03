@@ -1,3 +1,4 @@
+import { hasFiscalAcceptance } from '../infrastructure/apisperu/fiscalInvoicePolicy.js';
 import { Router } from 'express';
 import { authenticateToken, forbidRole } from '../middleware/auth.js';
 import {
@@ -11,13 +12,18 @@ import {
     upsertIdentityOverride,
 } from '../infrastructure/identity/identityLocalStore.js';
 import { writeAuditEvent } from '../services/audit.js';
+import { apisperuIdentityAdapter } from '../infrastructure/identity/apisperuIdentityAdapter.js';
+import { buildInvoiceSnapshot } from '../modules/billing/application/services/billingService.js';
+import { makeBillingPgRepository } from '../modules/billing/infrastructure/repositories/billingPgRepository.js';
+import { FiscalRucError, verifyFiscalRuc } from '../modules/identity/fiscalRucVerification.js';
 
 
 const defaultFacturacionDeps = {
     emitirComprobanteSunat,
     anularComprobante,
     emitirNotaCredito,
-    consultarEstadoSunat
+    consultarEstadoSunat,
+    lookupRuc: (ruc) => apisperuIdentityAdapter.lookupRuc(ruc)
 };
 
 let facturacionDeps = { ...defaultFacturacionDeps };
@@ -36,86 +42,6 @@ export const __resetFacturacionDepsForTesting = () => {
 const router = Router();
 router.use(authenticateToken);
 router.use(forbidRole('visitador'));
-
-const IGV_DEFAULT_RATE = 0.18;
-
-const normalizeString = (value) => String(value ?? '').trim();
-const normalizeDoc = (value) => normalizeString(value).replace(/\D/g, '');
-const roundMoney = (value) => Math.round((Number(value) + Number.EPSILON) * 100) / 100;
-
-const inferTaxRate = (detail) => {
-    const explicitRate = Number(detail?.taxRate);
-    if (Number.isFinite(explicitRate) && explicitRate >= 0) {
-        return explicitRate;
-    }
-
-    const percentage = Number(detail?.porcentajeIgv);
-    if (Number.isFinite(percentage) && percentage >= 0) {
-        return percentage > 1 ? percentage / 100 : percentage;
-    }
-
-    return IGV_DEFAULT_RATE;
-};
-
-const mapBillingDetailsToLines = (details = []) => details
-    .map((detail, index) => {
-        const qty = Number(detail?.qty ?? detail?.cantidad ?? 0);
-        const unitPrice = Number(detail?.unitPrice?.amount ?? detail?.mtoValorUnitario ?? 0);
-
-        return {
-            sku: normalizeString(detail?.sku || detail?.codProducto || `ITEM-${index + 1}`),
-            description: normalizeString(detail?.description || detail?.descripcion || 'Servicio dental'),
-            qty,
-            unitPrice: {
-                amount: roundMoney(unitPrice),
-                currency: normalizeString(detail?.unitPrice?.currency || 'PEN') || 'PEN'
-            },
-            taxRate: inferTaxRate(detail)
-        };
-    })
-    .filter((line) => line.qty > 0 && line.unitPrice.amount >= 0 && line.description.length > 0);
-
-const computeTotalFromLines = (lines = []) => roundMoney(lines.reduce((sum, line) => {
-    const net = (Number(line.unitPrice?.amount) || 0) * (Number(line.qty) || 0);
-    return sum + net + (net * (Number(line.taxRate) || 0));
-}, 0));
-
-const buildSnapshotOverride = ({ baseSnapshot, billingData, tipoComprobante }) => {
-    if (!billingData) {
-        return baseSnapshot;
-    }
-
-    const client = billingData?.client || {};
-    const mappedLines = mapBillingDetailsToLines(billingData?.details || []);
-    const lines = mappedLines.length > 0 ? mappedLines : baseSnapshot.lines;
-    const fallbackTotal = computeTotalFromLines(lines);
-    const requestedTotal = Number(billingData?.mtoImpVenta);
-    const totalAmount = Number.isFinite(requestedTotal) && requestedTotal > 0
-        ? roundMoney(requestedTotal)
-        : fallbackTotal;
-
-    const customerDocument = normalizeDoc(client?.numDoc) || baseSnapshot.customerDocument;
-    if (tipoComprobante === '01' && customerDocument.length !== 11) {
-        const error = new Error('Para emitir Factura, el receptor debe tener un RUC de 11 dígitos.');
-        error.status = 400;
-        throw error;
-    }
-
-    return {
-        ...baseSnapshot,
-        customerDocument,
-        customerName: normalizeString(client?.rznSocial) || baseSnapshot.customerName,
-        customerAddress: {
-            ubigeo: normalizeString(client?.address?.ubigeo) || baseSnapshot?.customerAddress?.ubigeo,
-            direccion: normalizeString(client?.address?.direccion) || baseSnapshot?.customerAddress?.direccion
-        },
-        lines,
-        total: {
-            amount: totalAmount,
-            currency: baseSnapshot?.total?.currency || 'PEN'
-        }
-    };
-};
 
 const getBillingModule = (req) => req.app.locals?.modules?.billing;
 const isLegacyBillingMode = (req) => getBillingModule(req)?.billingAclMode !== 'new-acl';
@@ -149,48 +75,81 @@ async function guardClinicaAccess(pool, pedidoId, user, res) {
     return true;
 }
 
+router.post('/sol/registrar', async (req, res, next) => {
+    if (req.user.tipo !== 'admin') return res.status(403).json({ error: 'Solo administración puede registrar facturas emitidas en SOL.' });
+    const { movimientoId, correlativo, fechaEmision, total, receptor } = req.body ?? {};
+    const cents = Math.round(Number(total) * 100);
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(fechaEmision ?? '') ? new Date(`${fechaEmision}T00:00:00Z`) : null;
+    if (!/^\d{1,10}$/.test(movimientoId ?? '') || Number(movimientoId) < 1
+        || !/^\d{1,8}$/.test(correlativo ?? '') || Number(correlativo) < 1
+        || !date || !Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== fechaEmision
+        || !Number.isSafeInteger(cents) || cents < 1
+        || !/^\d{11}$/.test(receptor?.numDoc ?? '') || typeof receptor?.rznSocial !== 'string'
+        || !receptor.rznSocial.trim() || receptor.rznSocial.trim().length > 220) {
+        return res.status(400).json({ error: 'Completa cobro, folio E001, fecha, total y datos del receptor tal como figuran en la factura SOL.' });
+    }
+    try {
+        const invoice = await makeBillingPgRepository({ pool: req.app.locals.pool }).registerSolInvoice({
+            movementId: Number(movimientoId),
+            correlativo: Number(correlativo),
+            issueDate: fechaEmision,
+            cents,
+            recipient: { ...receptor, rznSocial: receptor.rznSocial.trim() }
+        });
+        await writeAuditEvent(req, {
+            entidad: 'comprobante',
+            entidadId: invoice.id,
+            accion: 'comprobante_sol_vinculado',
+            descripcion: `Factura SOL E001-${invoice.correlativo} vinculada al cobro ${movimientoId}`
+        });
+        return res.json(invoice);
+    } catch (err) {
+        next(err);
+    }
+});
+
 // ─── POST /:pedidoId/emitir ───────────────────────────────────────────────────
 router.post('/:pedidoId/emitir', async (req, res, next) => {
     try {
         if (!requireTecnico(req, res)) return;
-        const { tipoComprobante, billingData } = req.body;
+        let { tipoComprobante, billingData } = req.body;
         if (!['01', '03'].includes(tipoComprobante)) {
             return res.status(400).json({ error: 'Tipo de comprobante inválido. Use 01 (Factura) o 03 (Boleta).' });
         }
         const pool = req.app.locals.pool;
-        const orderIdsToCheck = Array.isArray(req.body?.orderIds) && req.body.orderIds.length > 0
-            ? req.body.orderIds.map(Number).filter(n => Number.isInteger(n) && n > 0)
-            : [Number(req.params.pedidoId)];
+        const primaryOrderId = Number(req.params.pedidoId);
+        const requestedOrderIds = req.body?.orderIds ?? [];
+        if (!Array.isArray(requestedOrderIds) || ![primaryOrderId, ...requestedOrderIds.map(Number)].every((id) => Number.isSafeInteger(id) && id > 0)) {
+            return res.status(400).json({ error: 'Los pedidos del comprobante no son válidos.' });
+        }
+        const orderIdsToCheck = [...new Set([primaryOrderId, ...requestedOrderIds.map(Number)])];
 
-        const existing = await pool.query(
-            `SELECT c.*, COALESCE(p.codigo, p2.codigo) AS pedido_codigo
-             FROM nl_comprobantes c
-             LEFT JOIN nl_comprobante_pedidos cp ON cp.comprobante_id = c.id
-             LEFT JOIN nl_pedidos p ON p.id = cp.pedido_id
-             LEFT JOIN nl_pedidos p2 ON p2.id = c.pedido_id
-             WHERE (c.pedido_id = ANY($1::int[]) OR cp.pedido_id = ANY($1::int[]))
-               AND c.estado_sunat != 'anulado'
-             ORDER BY c.created_at DESC LIMIT 1`,
-            [orderIdsToCheck]
-        );
-        if (existing.rows.length > 0) {
-            const current = existing.rows[0];
-            // If already accepted and client sends same idempotency key, return existing comprobante (idempotent success)
-            if (current.estado_sunat === 'aceptado' && req.body?.idempotencyKey && current.idempotency_key === req.body.idempotencyKey) {
-                return res.json(current);
+        let verifiedRecipient;
+        if (tipoComprobante === '01') {
+            let client = billingData?.client;
+            if (!billingData) {
+                const { rows } = await pool.query(
+                    `SELECT c.ruc AS "numDoc", c.razon_social AS "rznSocial"
+                     FROM nl_pedidos p JOIN nl_clinicas c ON c.id = p.clinica_id WHERE p.id = $1`,
+                    [req.params.pedidoId]
+                );
+                if (!rows[0]) return res.status(404).json({ error: 'Pedido no encontrado.' });
+                client = rows[0];
             }
-
-            const sameRetry = req.body?.idempotencyKey
-                && current.idempotency_key === req.body.idempotencyKey
-                && ['generado', 'error'].includes(current.estado_sunat);
-            if (!sameRetry) {
-                return res.status(409).json({ error: `El pedido ${current.pedido_codigo || ''} ya tiene un comprobante activo emitido.` });
+            try {
+                verifiedRecipient = await verifyFiscalRuc(client, facturacionDeps.lookupRuc);
+            } catch (error) {
+                if (!(error instanceof FiscalRucError)) throw error;
+                return res.status(error.status).json({ error: error.message, code: 'FISCAL_RUC_VERIFICATION_FAILED' });
             }
+            if (billingData) billingData = { ...billingData, client: verifiedRecipient };
         }
 
         let comprobante;
         if (isLegacyBillingMode(req)) {
-            comprobante = await facturacionDeps.emitirComprobanteSunat(pool, req.params.pedidoId, tipoComprobante, billingData);
+            comprobante = await facturacionDeps.emitirComprobanteSunat(pool, req.params.pedidoId, tipoComprobante, billingData, verifiedRecipient, {
+                orderIds: orderIdsToCheck, idempotencyKey: req.body?.idempotencyKey
+            });
         } else {
             const billingModule = getBillingModule(req);
             if (!billingModule?.billingController || !billingModule?.billingRepository) {
@@ -199,16 +158,16 @@ router.post('/:pedidoId/emitir', async (req, res, next) => {
                 throw error;
             }
 
-            const baseSnapshot = await billingModule.billingRepository.getOrderSnapshot(req.params.pedidoId);
-            if (!baseSnapshot) {
-                return res.status(404).json({ error: 'Pedido no encontrado.' });
+            const snapshots = await Promise.all(orderIdsToCheck.map((id) => billingModule.billingRepository.getOrderSnapshot(String(id))));
+            if (snapshots.some((snapshot) => !snapshot)) {
+                return res.status(404).json({ error: 'Alguno de los pedidos no existe.' });
             }
-
-            const snapshot = buildSnapshotOverride({
-                baseSnapshot,
-                billingData,
-                tipoComprobante
-            });
+            const snapshot = buildInvoiceSnapshot({ snapshots, billingData });
+            if (verifiedRecipient) {
+                snapshot.customerDocument = verifiedRecipient.numDoc;
+                snapshot.customerName = verifiedRecipient.rznSocial;
+                snapshot.customerAddress = verifiedRecipient.address;
+            }
 
             const result = await billingModule.billingController.createInvoice.execute(
                 {
@@ -220,7 +179,8 @@ router.post('/:pedidoId/emitir', async (req, res, next) => {
                     body: {
                         snapshot,
                         tipoComprobante,
-                        idempotencyKey: req.body?.idempotencyKey
+                        idempotencyKey: req.body?.idempotencyKey,
+                        orderIds: orderIdsToCheck
                     }
                 }
             );
@@ -251,18 +211,12 @@ router.post('/:pedidoId/emitir', async (req, res, next) => {
             comprobante = persisted.rows[0] || result.data;
         }
 
-        // Vincular comprobante a todos los pedidos involucrados en caso de consolidación
-        if (comprobante?.id) {
-            const orderIdsToLink = Array.isArray(req.body?.orderIds) && req.body.orderIds.length > 0
-                ? req.body.orderIds.map(Number).filter(n => Number.isInteger(n) && n > 0)
-                : [Number(req.params.pedidoId)];
-
-            for (const pid of orderIdsToLink) {
-                await pool.query(
-                    'INSERT INTO nl_comprobante_pedidos (comprobante_id, pedido_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
-                    [comprobante.id, pid]
-                );
-            }
+        if (comprobante?.estado_sunat === 'rechazado') {
+            return res.status(422).json({
+                error: comprobante.cdr_description || 'SUNAT rechazó el comprobante.',
+                cdr_code: comprobante.cdr_code,
+                invoiceId: comprobante.id
+            });
         }
 
         // Persistir receptor local solo si no constaba en RENIEC/SUNAT
@@ -283,8 +237,8 @@ router.post('/:pedidoId/emitir', async (req, res, next) => {
             await writeAuditEvent(req, {
                 entidad: 'comprobante',
                 entidadId: comprobante.id,
-                accion: 'comprobante_emitido',
-                descripcion: `Comprobante ${comprobante.serie || ''}-${comprobante.numero || ''} emitido para pedido(s) ${orderIdsToCheck.join(', ')}`,
+                accion: hasFiscalAcceptance(comprobante) ? 'comprobante_emitido' : 'comprobante_pendiente',
+                descripcion: `Comprobante ${comprobante.serie || ''}-${comprobante.numero || ''} registrado para pedido(s) ${orderIdsToCheck.join(', ')}`,
                 metadata: {
                     tipo_comprobante: tipoComprobante,
                     serie: comprobante.serie,
@@ -297,7 +251,10 @@ router.post('/:pedidoId/emitir', async (req, res, next) => {
             });
         }
 
-        res.json(comprobante);
+        res.status(hasFiscalAcceptance(comprobante) ? 200 : 202).json({
+            ...comprobante,
+            aceptacion_fiscal_confirmada: hasFiscalAcceptance(comprobante)
+        });
     } catch (err) {
         console.error('[facturacion] emitir error:', err.message);
         next(err);
@@ -459,9 +416,9 @@ router.get('/comprobantes/:id/print', async (req, res, next) => {
 
         const { rows } = await pool.query(`
             SELECT
-                c.id, c.tipo_comprobante, c.serie, c.correlativo, c.fecha_emision,
+                c.id, c.tipo_comprobante, c.serie, c.correlativo, c.fecha_emision::text AS fecha_emision,
                 c.total_gravada, c.total_igv, c.total_venta,
-                c.estado_sunat, c.hash_cpe, c.cdr_code, c.cdr_description,
+                c.estado_sunat, c.hash_cpe, c.cdr_code, c.cdr_description, c.external_id,
                 c.pdf_url, c.xml_url, c.cdr_url,
                 c.receptor_tipo_doc, c.receptor_documento, c.receptor_razon_social,
                 c.receptor_direccion, c.receptor_ubigeo,
@@ -550,6 +507,7 @@ router.get('/comprobantes/:id/print', async (req, res, next) => {
                 total_igv: row.total_igv,
                 total_venta: row.total_venta,
                 estado_sunat: row.estado_sunat,
+                aceptacion_fiscal_confirmada: hasFiscalAcceptance(row),
                 hash_cpe: row.hash_cpe,
                 cdr_code: row.cdr_code,
                 cdr_description: row.cdr_description,
@@ -589,6 +547,30 @@ router.get('/comprobantes/:id/print', async (req, res, next) => {
         });
     } catch (err) {
         console.error('[facturacion] print error:', err.message);
+        next(err);
+    }
+});
+
+router.get('/comprobantes/:id/archivos/:tipo', async (req, res, next) => {
+    try {
+        if (!requireTecnico(req, res)) return;
+        const { tipo, id } = req.params;
+        if (!['xml', 'cdr'].includes(tipo) || !/^\d+$/.test(id)) {
+            return res.status(400).json({ error: 'Archivo fiscal inválido.' });
+        }
+        const { rows } = await req.app.locals.pool.query(
+            `SELECT c.serie, c.correlativo,
+                    CASE WHEN $2 = 'xml' THEN a.xml_base64 ELSE a.cdr_zip_base64 END AS base64
+             FROM nl_comprobante_archivos a
+             JOIN nl_comprobantes c ON c.id = a.comprobante_id
+             WHERE c.id = $1`,
+            [id, tipo]
+        );
+        const archivo = rows[0];
+        if (!archivo?.base64) return res.status(404).json({ error: 'El archivo fiscal todavía no está disponible.' });
+        const filename = `${tipo === 'cdr' ? 'R-' : ''}${archivo.serie}-${archivo.correlativo}.${tipo === 'cdr' ? 'zip' : 'xml'}`;
+        res.set('Cache-Control', 'no-store').json({ filename, base64: archivo.base64 });
+    } catch (err) {
         next(err);
     }
 });
@@ -703,6 +685,8 @@ router.get('/', async (req, res, next) => {
             clinica_id,
             desde,
             hasta,
+            serie,
+            correlativo,
             q, // search by serie-correlativo or paciente
         } = req.query;
 
@@ -734,6 +718,13 @@ router.get('/', async (req, res, next) => {
             params.push(hasta);
             conditions.push(`c.fecha_emision <= $${params.length}`);
         }
+        if (serie != null || correlativo != null) {
+            if (!/^(?:[FB][A-Z0-9]{3}|E001)$/.test(serie ?? '') || !/^\d{1,8}$/.test(correlativo ?? '') || Number(correlativo) < 1) {
+                return res.status(400).json({ error: 'Serie o correlativo inválido.' });
+            }
+            params.push(serie, Number(correlativo));
+            conditions.push(`c.serie = $${params.length - 1} AND c.correlativo = $${params.length}`);
+        }
         if (q) {
             params.push(`%${q}%`);
             conditions.push(`(
@@ -761,7 +752,9 @@ router.get('/', async (req, res, next) => {
         params.push(offset);
 
         const { rows } = await pool.query(`
-            SELECT c.*,
+            SELECT c.*, c.fecha_emision::text AS fecha_emision,
+                   a.xml_base64 IS NOT NULL AS tiene_xml_archivado,
+                   a.cdr_zip_base64 IS NOT NULL AS tiene_cdr_archivado,
                    p.codigo AS pedido_codigo,
                    p.paciente_nombre,
                    cl.nombre AS clinica_nombre,
@@ -781,13 +774,14 @@ router.get('/', async (req, res, next) => {
             FROM nl_comprobantes c
             JOIN nl_pedidos p ON c.pedido_id = p.id
             LEFT JOIN nl_clinicas cl ON p.clinica_id = cl.id
+            LEFT JOIN nl_comprobante_archivos a ON a.comprobante_id = c.id
             ${where}
             ORDER BY c.fecha_emision DESC, c.created_at DESC
             LIMIT $${params.length - 1} OFFSET $${params.length}
         `, params);
 
         res.json({
-            data: rows,
+            data: rows.map((row) => ({ ...row, aceptacion_fiscal_confirmada: hasFiscalAcceptance(row) })),
             total: parseInt(countRes.rows[0].count),
             page: parseInt(page),
             limit: parseInt(limit),

@@ -174,3 +174,43 @@ test('BillingService Idempotency: reuses existing correlativo when retrying unco
     assert.equal(result.invoiceId, '555');
     assert.equal(result.invoiceStatus, 'SENT');
 });
+
+test('a concurrent retry uses the existing folio without sending another invoice', async () => {
+    const snapshot = {
+        ...snapshotFixture,
+        status: 'APPROVED',
+        paymentStatus: 'PAID',
+        lines: [{ sku: 'ZR-1', description: 'Corona de zirconia monolítica', qty: 1, unitPrice: { amount: 100, currency: 'PEN' }, taxRate: 0.18 }],
+        total: { amount: 118, currency: 'PEN' }
+    };
+    let claimed = false;
+    let calls = 0;
+    let writes = 0;
+    const billingRepository = {
+        getOrderSnapshot: async () => snapshot,
+        resolveInvoiceSeries: async () => ({ serie: 'F001', tipoComprobante: '01' }),
+        saveDraft: async () => ({ draftId: '555', correlativo: '105' }),
+        claimInvoiceDispatch: async () => {
+            if (claimed) return false;
+            claimed = true;
+            return true;
+        },
+        markInvoiceResult: async () => { writes++; }
+    };
+    const billingProviderAcl = {
+        issueComprobante: async (draft, { claimDispatch }) => {
+            if (!await claimDispatch()) return { dispatchSkipped: true };
+            assert.equal(draft.correlativo, '105');
+            calls++;
+            return { invoiceStatus: 'SENT', cdrCode: '0' };
+        },
+        getComprobanteStatus: async () => ({ invoiceStatus: 'GENERATED' })
+    };
+    const service = makeBillingService({ billingRepository, billingProviderAcl });
+    const options = { idempotencyKey: 'same-order-payment-invoice' };
+    const results = await Promise.all([service.createInvoice(snapshot, options), service.createInvoice(snapshot, options)]);
+    assert.equal(calls, 1);
+    assert.equal(writes, 1);
+    assert.deepEqual(results.map(({ invoiceId }) => invoiceId), ['555', '555']);
+    assert.deepEqual(results.map(({ invoiceStatus }) => invoiceStatus).sort(), ['GENERATED', 'SENT']);
+});

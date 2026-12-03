@@ -36,7 +36,8 @@ const createTestPool = () => ({
                     pedido_id: 123,
                     serie: 'F001',
                     correlativo: '00000123',
-                    estado_sunat: 'aceptado'
+                    estado_sunat: 'aceptado',
+                    cdr_code: '0'
                 }]
             };
         }
@@ -114,6 +115,11 @@ const createModules = ({ billingAclMode }) => ({
 
 const buildApp = ({ billingAclMode }) => {
     __resetFacturacionDepsForTesting();
+    __setFacturacionDepsForTesting({
+        async lookupRuc(ruc) {
+            return { documentNumber: ruc, razonSocial: 'Clinica QA SAC', estado: 'ACTIVO', condicion: 'HABIDO' };
+        }
+    });
 
     if (billingAclMode === 'legacy-service') {
         __setFacturacionDepsForTesting({
@@ -123,7 +129,8 @@ const buildApp = ({ billingAclMode }) => {
                     pedido_id: 123,
                     serie: 'F001',
                     correlativo: '00000789',
-                    estado_sunat: 'aceptado'
+                    estado_sunat: 'aceptado',
+                    cdr_code: '0'
                 };
             }
         });
@@ -195,7 +202,32 @@ const runLifecycleScenario = async ({ billingAclMode }) => {
         assert.equal(registerPaymentBody.pedido_id, createOrderBody.id);
         assert.equal(registerPaymentBody.monto, 118);
 
-        const emitInvoiceResponse = await fetch(`${baseUrl}/api/facturacion/${createOrderBody.id}/emitir`, {
+        const invoiceUrl = `${baseUrl}/api/facturacion/${createOrderBody.id}/emitir`;
+        const mismatchedInvoice = await fetch(invoiceUrl, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ tipoComprobante: '01', billingData: { client: { numDoc: '20111111111', rznSocial: 'Otra clínica' } } })
+        });
+        assert.equal(mismatchedInvoice.status, 422);
+        assert.equal((await mismatchedInvoice.json()).code, 'FISCAL_RUC_VERIFICATION_FAILED');
+
+        if (billingAclMode === 'new-acl') {
+            const changedAmount = await fetch(invoiceUrl, {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({
+                    tipoComprobante: '01',
+                    billingData: {
+                        client: { numDoc: '20111111111', rznSocial: 'Clinica QA SAC' },
+                        mtoImpVenta: 117
+                    }
+                })
+            });
+            assert.equal(changedAmount.status, 422);
+            assert.match((await changedAmount.json()).error, /difiere del total/);
+        }
+
+        const emitInvoiceResponse = await fetch(invoiceUrl, {
             method: 'POST',
             headers,
             body: JSON.stringify({
@@ -218,6 +250,7 @@ const runLifecycleScenario = async ({ billingAclMode }) => {
         const emitInvoiceBody = await emitInvoiceResponse.json();
 
         assert.equal(emitInvoiceResponse.status, 200);
+        assert.equal(emitInvoiceBody.aceptacion_fiscal_confirmada, true);
         assert.ok(emitInvoiceBody.id || emitInvoiceBody.invoiceId);
         assert.ok(emitInvoiceBody.serie || emitInvoiceBody.invoiceStatus);
     } finally {

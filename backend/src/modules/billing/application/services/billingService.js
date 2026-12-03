@@ -19,6 +19,33 @@ const assertValidCurrency = (lines, fallbackCurrency) => {
     return lineCurrencies.values().next().value;
 };
 
+const normalizeString = (value) => String(value ?? '').trim();
+const normalizeDoc = (value) => normalizeString(value).replace(/\D/g, '');
+const toCents = (value) => Math.round(Number(value) * 100);
+
+export const buildInvoiceSnapshot = ({ snapshots, billingData }) => {
+    const [primary] = snapshots;
+    const client = billingData?.client;
+    const totalCents = snapshots.reduce((sum, order) => sum + toCents(order.total?.amount), 0);
+    if (!Number.isSafeInteger(totalCents) || totalCents <= 0 || snapshots.some(({ lines }) => !lines?.length)) {
+        throw new BillingServiceError('INVALID_ORDER_LINES', 'Los pedidos deben tener productos e importes facturables.', 422);
+    }
+    if (billingData?.mtoImpVenta != null && toCents(billingData.mtoImpVenta) !== totalCents) {
+        throw new BillingServiceError('BILLING_TOTAL_MISMATCH', 'El importe de Caja difiere del total de los pedidos. Actualiza los pedidos y vuelve a revisar.', 422);
+    }
+    return {
+        ...primary,
+        customerDocument: normalizeDoc(client?.numDoc) || primary.customerDocument,
+        customerName: normalizeString(client?.rznSocial) || primary.customerName,
+        customerAddress: {
+            ubigeo: normalizeString(client?.address?.ubigeo) || primary.customerAddress?.ubigeo,
+            direccion: normalizeString(client?.address?.direccion) || primary.customerAddress?.direccion
+        },
+        lines: snapshots.flatMap(({ lines }) => lines),
+        total: { ...primary.total, amount: totalCents / 100 }
+    };
+};
+
 const buildDraftFromSnapshot = (snapshot, serie, nowDate) => {
     const lines = Array.isArray(snapshot.lines) ? snapshot.lines : [];
     const currency = assertValidCurrency(lines, snapshot.total?.currency || 'PEN');
@@ -147,13 +174,15 @@ export const makeBillingService = ({ billingRepository, billingProviderAcl, now 
             );
 
             const providerHandlesDraftPersistence = Boolean(billingProviderAcl?.handlesDraftPersistence);
+            await billingProviderAcl.validateInvoiceConfiguration?.();
             let persistedInvoiceId;
             let draftForIssue = draft;
 
             if (!providerHandlesDraftPersistence) {
                 const savedDraft = await billingRepository.saveDraft(draft, {
                     tipoComprobante: seriesResolution.tipoComprobante,
-                    idempotencyKey: options.idempotencyKey
+                    idempotencyKey: options.idempotencyKey,
+                    orderIds: options.orderIds
                 });
                 if (!savedDraft?.draftId) {
                     throw new BillingServiceError('DRAFT_NOT_PERSISTED', 'No se pudo guardar el borrador de facturacion', 500);
@@ -187,10 +216,17 @@ export const makeBillingService = ({ billingRepository, billingProviderAcl, now 
             }
 
             let providerResultRaw;
+            let dispatchClaimed = false;
+            const claimDispatch = persistedInvoiceId && billingRepository.claimInvoiceDispatch
+                ? async () => {
+                    dispatchClaimed = await billingRepository.claimInvoiceDispatch(persistedInvoiceId);
+                    return dispatchClaimed;
+                }
+                : undefined;
             try {
-                providerResultRaw = await billingProviderAcl.issueComprobante(draftForIssue, { seriesResolution });
+                providerResultRaw = await billingProviderAcl.issueComprobante(draftForIssue, { seriesResolution, claimDispatch });
             } catch (error) {
-                if (persistedInvoiceId && typeof billingRepository.markInvoiceFailure === 'function') {
+                if (dispatchClaimed && typeof billingRepository.markInvoiceFailure === 'function') {
                     await billingRepository.markInvoiceFailure(persistedInvoiceId, error);
                 }
                 throw new BillingServiceError(
@@ -198,6 +234,9 @@ export const makeBillingService = ({ billingRepository, billingProviderAcl, now 
                     error?.message || 'APISPERU no pudo enviar el comprobante',
                     502
                 );
+            }
+            if (providerResultRaw.dispatchSkipped) {
+                return { invoiceId: persistedInvoiceId, invoiceStatus: InvoiceStatus.GENERATED };
             }
             const providerResult = parseContract(
                 billingResultSchema,
@@ -211,7 +250,7 @@ export const makeBillingService = ({ billingRepository, billingProviderAcl, now 
                 'Respuesta de facturacion invalida'
             );
 
-            await billingRepository.markInvoiceResult(providerResult.invoiceId, providerResult);
+            await billingRepository.markInvoiceResult(providerResult.invoiceId, providerResult, providerResultRaw);
             return providerResult;
         },
         syncInvoiceStatus: async (invoiceId) => {
@@ -230,7 +269,7 @@ export const makeBillingService = ({ billingRepository, billingProviderAcl, now 
                 'Respuesta de estado SUNAT invalida'
             );
 
-            await billingRepository.markInvoiceResult(providerResult.invoiceId, providerResult);
+            await billingRepository.markInvoiceResult(providerResult.invoiceId, providerResult, providerResultRaw);
             return providerResult;
         }
     };

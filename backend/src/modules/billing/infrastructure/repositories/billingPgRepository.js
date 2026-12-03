@@ -1,5 +1,6 @@
 import { InvoiceStatus, OrderStatus, PaymentStatus } from '@newlab/contracts';
 import { splitTotalIntoTax } from '../../../pricing/pricingCanonical.js';
+import { fiscalIssueDay, hasDemoInvoiceEvidence, hasFiscalAcceptance } from '../../../../infrastructure/apisperu/fiscalInvoicePolicy.js';
 
 const IGV_RATE = 0.18;
 
@@ -90,6 +91,74 @@ const reserveCorrelative = async (client, tipoComprobante, serie) => {
 };
 
 export const makeBillingPgRepository = ({ pool }) => ({
+    registerSolInvoice: async ({ movementId, correlativo, issueDate, cents, recipient }) => {
+        const client = await pool.connect();
+        try {
+            await client.query('BEGIN');
+            const movement = await client.query(
+                `SELECT monto FROM nl_fin_movimientos
+                 WHERE id = $1 AND tipo = 'ingreso' AND categoria_gasto = 'cobro_pedido' FOR UPDATE`,
+                [movementId]
+            );
+            if (!movement.rows[0] || Math.round(Number(movement.rows[0].monto) * 100) !== cents) {
+                throw Object.assign(new Error('El total de la factura SOL debe coincidir con el cobro registrado.'), { status: 422 });
+            }
+            const payments = await client.query(
+                'SELECT id, pedido_id FROM nl_pagos WHERE movimiento_id = $1 ORDER BY pedido_id, id',
+                [movementId]
+            );
+            const orderIds = [...new Set(payments.rows.map(({ pedido_id }) => Number(pedido_id)))];
+            if (!orderIds.length) {
+                throw Object.assign(new Error('El cobro no tiene pedidos vinculados.'), { status: 422 });
+            }
+            for (const orderId of orderIds) {
+                await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`billing_order_lock_${orderId}`]);
+            }
+            const existing = await client.query(
+                `SELECT c.id, c.pago_id, c.serie, c.correlativo, c.estado_sunat
+                 FROM nl_comprobantes c
+                 WHERE (c.tipo_comprobante = '01' AND c.serie = 'E001' AND c.correlativo = $1)
+                    OR (c.estado_sunat <> 'anulado' AND (
+                        c.pedido_id = ANY($2::int[]) OR EXISTS (
+                            SELECT 1 FROM nl_comprobante_pedidos cp WHERE cp.comprobante_id = c.id AND cp.pedido_id = ANY($2::int[])
+                        )
+                    ))`,
+                [correlativo, orderIds]
+            );
+            if (existing.rows.length) {
+                const [row] = existing.rows;
+                const samePayment = payments.rows.some(({ id }) => id === row.pago_id);
+                if (existing.rows.length === 1 && samePayment && row.serie === 'E001' && row.correlativo === correlativo
+                    && row.estado_sunat === 'registrado_sol') {
+                    await client.query('COMMIT');
+                    return row;
+                }
+                throw Object.assign(new Error('El folio o los pedidos ya tienen un comprobante. Concilia el registro existente.'), { status: 409 });
+            }
+            const { total, subtotal, igv } = splitTotalIntoTax(cents / 100);
+            const { rows: [invoice] } = await client.query(
+                `INSERT INTO nl_comprobantes (pedido_id, pago_id, tipo_comprobante, serie, correlativo,
+                    fecha_emision, total_venta, total_gravada, total_igv, estado_sunat,
+                    receptor_tipo_doc, receptor_documento, receptor_razon_social)
+                 VALUES ($1, $2, '01', 'E001', $3, $4::date, $5, $6, $7, 'registrado_sol', '6', $8, $9)
+                 ON CONFLICT (tipo_comprobante, serie, correlativo) DO NOTHING RETURNING *`,
+                [orderIds[0], payments.rows[0].id, correlativo, issueDate, total, subtotal, igv, recipient.numDoc, recipient.rznSocial]
+            );
+            if (!invoice) throw Object.assign(new Error('Ese folio de SOL ya está registrado.'), { status: 409 });
+            await client.query(
+                `INSERT INTO nl_comprobante_pedidos (comprobante_id, pedido_id)
+                 SELECT $1, pedido_id FROM unnest($2::int[]) AS pedidos(pedido_id)`,
+                [invoice.id, orderIds]
+            );
+            await client.query('COMMIT');
+            return invoice;
+        } catch (error) {
+            await client.query('ROLLBACK');
+            throw error;
+        } finally {
+            client.release();
+        }
+    },
     getOrderSnapshot: async (orderId) => {
         const orderResult = await pool.query(
             `SELECT p.id, p.estado, p.total, p.paciente_nombre,
@@ -113,10 +182,11 @@ export const makeBillingPgRepository = ({ pool }) => ({
 
         const [itemsResult, paymentsResult] = await Promise.all([
             pool.query(
-                `SELECT id, producto_id, material, cantidad, precio_unitario, subtotal
-                 FROM nl_pedido_items
-                 WHERE pedido_id = $1
-                 ORDER BY id ASC`,
+                `SELECT i.id, i.producto_id, pr.nombre AS producto_nombre, i.cantidad, i.precio_unitario, i.subtotal
+                 FROM nl_pedido_items i
+                 LEFT JOIN nl_productos pr ON pr.id = i.producto_id
+                 WHERE i.pedido_id = $1
+                 ORDER BY i.id ASC`,
                 [orderId]
             ),
             pool.query(
@@ -143,7 +213,7 @@ export const makeBillingPgRepository = ({ pool }) => ({
                 const netUnitPrice = qty > 0 ? roundMoney(netAmount / qty) : 0;
                 return {
                     sku: item.producto_id ? String(item.producto_id) : `ITEM-${item.id}`,
-                    description: item.material || 'Servicio dental',
+                    description: item.producto_nombre || 'Servicio dental',
                     qty,
                     unitPrice: {
                         amount: netUnitPrice,
@@ -160,7 +230,7 @@ export const makeBillingPgRepository = ({ pool }) => ({
 
                 return {
                     sku: item.producto_id ? String(item.producto_id) : `ITEM-${item.id}`,
-                    description: item.material || 'Servicio dental',
+                    description: item.producto_nombre || 'Servicio dental',
                     qty,
                     unitPrice: {
                         amount: roundMoney(Number(item.precio_unitario) || fallbackUnitPrice),
@@ -227,40 +297,44 @@ export const makeBillingPgRepository = ({ pool }) => ({
         const client = await pool.connect();
         try {
             await client.query('BEGIN');
-            const lockKey = options.idempotencyKey || `billing_order_lock_${draft.orderId}`;
-            await client.query(
-                'SELECT pg_advisory_xact_lock(hashtext($1))',
-                [lockKey]
-            );
+            const orderIds = [...new Set([Number(draft.orderId), ...(options.orderIds ?? [])])].sort((a, b) => a - b);
+            for (const orderId of orderIds) {
+                await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`billing_order_lock_${orderId}`]);
+            }
 
             // Check if active comprobante already exists for idempotency key or orderId
-            const existingQuery = options.idempotencyKey
-                ? `SELECT id, correlativo, estado_sunat, serie, tipo_comprobante, xml_url, pdf_url, cdr_url, hash_cpe, cdr_code, cdr_description
-                   FROM nl_comprobantes
-                   WHERE idempotency_key = $1 OR (pedido_id = $2 AND estado_sunat != 'anulado')
-                   ORDER BY created_at DESC LIMIT 1`
-                : `SELECT id, correlativo, estado_sunat, serie, tipo_comprobante, xml_url, pdf_url, cdr_url, hash_cpe, cdr_code, cdr_description
-                   FROM nl_comprobantes
-                   WHERE pedido_id = $1 AND estado_sunat != 'anulado'
-                   ORDER BY created_at DESC LIMIT 1`;
-
-            const existingParams = options.idempotencyKey
-                ? [options.idempotencyKey, Number(draft.orderId)]
-                : [Number(draft.orderId)];
-
-            const existing = await client.query(existingQuery, existingParams);
+            const existing = await client.query(
+                `SELECT c.*, COALESCE(ARRAY(
+                    SELECT DISTINCT cp.pedido_id FROM nl_comprobante_pedidos cp WHERE cp.comprobante_id = c.id
+                ), ARRAY[]::int[]) AS order_ids
+                 FROM nl_comprobantes c
+                 WHERE c.idempotency_key = $1 OR (
+                    c.estado_sunat <> 'anulado' AND (c.pedido_id = ANY($2::int[]) OR EXISTS (
+                        SELECT 1 FROM nl_comprobante_pedidos cp WHERE cp.comprobante_id = c.id AND cp.pedido_id = ANY($2::int[])
+                    ))
+                 )
+                 ORDER BY c.created_at DESC`,
+                [options.idempotencyKey || null, orderIds]
+            );
 
             if (existing.rows.length > 0) {
-                const row = existing.rows[0];
+                const [row] = existing.rows;
+                const linkedOrderIds = new Set([Number(row.pedido_id), ...row.order_ids.map(Number)]);
+                if (existing.rows.length > 1 || !options.idempotencyKey || row.idempotency_key !== options.idempotencyKey
+                    || Number(row.pedido_id) !== Number(draft.orderId) || row.tipo_comprobante !== resolved.tipoComprobante
+                    || linkedOrderIds.size !== orderIds.length || !orderIds.every((id) => linkedOrderIds.has(id))) {
+                    throw Object.assign(new Error('Alguno de los pedidos ya tiene un comprobante. Revisa su estado antes de emitir.'), {
+                        code: 'BILLING_ORDER_ALREADY_LINKED'
+                    });
+                }
                 await client.query('COMMIT');
-                const isAlreadyAccepted = row.estado_sunat === 'aceptado' || Boolean(row.xml_url || row.cdr_url);
                 return {
                     draftId: String(row.id),
                     correlativo: String(row.correlativo),
                     serie: row.serie,
                     tipoComprobante: row.tipo_comprobante,
                     reused: true,
-                    alreadyIssued: isAlreadyAccepted,
+                    alreadyIssued: hasFiscalAcceptance(row),
                     invoiceRecord: row
                 };
             }
@@ -274,9 +348,14 @@ export const makeBillingPgRepository = ({ pool }) => ({
                  RETURNING ultimo_correlativo`,
                 [resolved.tipoComprobante, resolved.serie]
             );
+            await client.query(
+                `INSERT INTO nl_comprobante_pedidos (comprobante_id, pedido_id)
+                 SELECT $1, pedido_id FROM unnest($2::int[]) AS pedidos(pedido_id) ON CONFLICT DO NOTHING`,
+                [insertResult.rows[0].id, orderIds]
+            );
 
             const correlativo = Number(correlativoResult.rows[0].ultimo_correlativo);
-            const issueDate = draft.issueDateIso ? draft.issueDateIso.split('T')[0] : null;
+            const issueDate = draft.issueDateIso ? fiscalIssueDay(draft.issueDateIso) : null;
             const receptor = draft.receptor || null;
             const receptorDocumento = receptor?.documento ? String(receptor.documento) : null;
             const insertResult = await client.query(
@@ -347,11 +426,21 @@ export const makeBillingPgRepository = ({ pool }) => ({
             client.release();
         }
     },
-    markInvoiceResult: async (invoiceId, result) => {
+    claimInvoiceDispatch: async (invoiceId) => {
+        const result = await pool.query(
+            `UPDATE nl_comprobantes SET sent_at = NOW()
+             WHERE id = $1 AND sent_at IS NULL AND estado_sunat = 'generado'
+               AND provider_error IS NULL AND external_id IS NULL AND xml_url IS NULL AND cdr_url IS NULL
+             RETURNING id`,
+            [Number(invoiceId)]
+        );
+        return result.rowCount === 1;
+    },
+    markInvoiceResult: async (invoiceId, result, { xmlBase64, cdrZipBase64 } = {}) => {
         const sunatState = mapInvoiceStatusToSunatState(result.invoiceStatus);
 
         await pool.query(
-            `UPDATE nl_comprobantes
+            `WITH updated AS (UPDATE nl_comprobantes
              SET estado_sunat = $1::text,
                  external_id = COALESCE($2, external_id),
                  provider_ticket = COALESCE($2, provider_ticket),
@@ -362,11 +451,19 @@ export const makeBillingPgRepository = ({ pool }) => ({
                  cdr_code = COALESCE($7, cdr_code),
                  cdr_description = COALESCE($8, cdr_description),
                  provider_error = NULL,
-                 sent_at = COALESCE(sent_at, NOW()),
+                 sent_at = CASE WHEN $1::text IN ('aceptado', 'rechazado') THEN COALESCE(sent_at, NOW()) ELSE sent_at END,
                  accepted_at = CASE WHEN $1::text = 'aceptado' THEN COALESCE(accepted_at, NOW()) ELSE accepted_at END,
                  rejected_at = CASE WHEN $1::text = 'rechazado' THEN COALESCE(rejected_at, NOW()) ELSE rejected_at END,
                  updated_at = NOW()
-             WHERE id = $9`,
+             WHERE id = $9 AND estado_sunat NOT IN ('anulado', 'registrado_sol')
+               AND NOT (estado_sunat = 'aceptado' AND cdr_code IS NOT DISTINCT FROM '0' AND $1 <> 'aceptado')
+               AND NOT (estado_sunat = 'rechazado' AND $1 = 'generado')
+             RETURNING id)
+             INSERT INTO nl_comprobante_archivos (comprobante_id, xml_base64, cdr_zip_base64)
+             SELECT id, $10::text, $11::text FROM updated WHERE $10::text IS NOT NULL OR $11::text IS NOT NULL
+             ON CONFLICT (comprobante_id) DO UPDATE SET
+                xml_base64 = COALESCE(nl_comprobante_archivos.xml_base64, EXCLUDED.xml_base64),
+                cdr_zip_base64 = COALESCE(nl_comprobante_archivos.cdr_zip_base64, EXCLUDED.cdr_zip_base64)`,
             [
                 sunatState,
                 result.sunatTicket || null,
@@ -376,7 +473,9 @@ export const makeBillingPgRepository = ({ pool }) => ({
                 result.hash || null,
                 result.cdrCode || null,
                 result.cdrDescription || null,
-                Number(invoiceId)
+                Number(invoiceId),
+                xmlBase64 || null,
+                cdrZipBase64 || null
             ]
         );
     },
@@ -386,7 +485,7 @@ export const makeBillingPgRepository = ({ pool }) => ({
              SET estado_sunat = 'error',
                  provider_error = $1::jsonb,
                  updated_at = NOW()
-             WHERE id = $2`,
+             WHERE id = $2 AND estado_sunat = 'generado'`,
             [JSON.stringify({ message: error?.message || 'Error enviando comprobante' }), Number(invoiceId)]
         );
     },
@@ -606,7 +705,7 @@ export const makeBillingPgRepository = ({ pool }) => ({
     getIssuerConfig: async () => getActiveIssuer(pool),
     getInvoiceProviderReference: async (invoiceId) => {
         const result = await pool.query(
-            `SELECT id, tipo_comprobante, serie, correlativo
+            `SELECT id, tipo_comprobante, serie, correlativo, estado_sunat, external_id, pdf_url, xml_url, cdr_url
              FROM nl_comprobantes
              WHERE id = $1
              LIMIT 1`,
@@ -617,11 +716,13 @@ export const makeBillingPgRepository = ({ pool }) => ({
             return null;
         }
 
+        const row = result.rows[0];
         return {
-            invoiceId: String(result.rows[0].id),
-            tipoComprobante: result.rows[0].tipo_comprobante,
-            serie: result.rows[0].serie,
-            correlativo: String(result.rows[0].correlativo)
+            invoiceId: String(row.id),
+            tipoComprobante: row.tipo_comprobante,
+            serie: row.serie,
+            correlativo: String(row.correlativo),
+            externalOrDemo: row.estado_sunat === 'registrado_sol' || hasDemoInvoiceEvidence(row)
         };
     }
 });

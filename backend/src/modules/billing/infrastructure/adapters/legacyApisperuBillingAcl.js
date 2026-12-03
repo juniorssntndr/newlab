@@ -30,7 +30,10 @@ export const makeLegacyApisperuBillingAcl = ({ pool }) => ({
             invoiceStatus: mapSunatStateToInvoiceStatus(comprobante.estado_sunat),
             sunatTicket: comprobante.external_id || undefined,
             pdfUrl: comprobante.pdf_url || undefined,
-            xmlUrl: comprobante.xml_url || undefined
+            xmlUrl: comprobante.xml_url || undefined,
+            cdrUrl: comprobante.cdr_url || undefined,
+            cdrCode: comprobante.cdr_code || undefined,
+            cdrDescription: comprobante.cdr_description || undefined
         };
     },
     getComprobanteStatus: async (invoiceId) => {
@@ -38,10 +41,13 @@ export const makeLegacyApisperuBillingAcl = ({ pool }) => ({
 
         return {
             invoiceId: String(invoiceId),
-            invoiceStatus: mapSunatStateToInvoiceStatus(providerResponse?.estadoCpe || providerResponse?.status),
+            invoiceStatus: providerResponse.invoiceStatus,
             sunatTicket: providerResponse?.sunatTicket || undefined,
-            pdfUrl: providerResponse?.links?.pdf || undefined,
-            xmlUrl: providerResponse?.links?.xml || undefined
+            pdfUrl: providerResponse?.pdfUrl,
+            xmlUrl: providerResponse?.xmlUrl,
+            cdrUrl: providerResponse?.cdrUrl,
+            cdrCode: providerResponse?.cdrCode,
+            cdrDescription: providerResponse?.cdrDescription
         };
     }
 });

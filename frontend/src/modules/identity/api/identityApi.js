@@ -65,8 +65,8 @@ export const consultarDNI = async ({ dni, headers }) => {
 /**
  * Consulta RUC en SUNAT vía proxy backend.
  */
-export const consultarRUC = async ({ ruc, headers }) => {
-    const res = await fetch(`${API_URL}/consultas/ruc/${ruc}`, { headers });
+export const consultarRUC = async ({ ruc, headers, verify = false, signal }) => {
+    const res = await fetch(`${API_URL}/consultas/ruc/${encodeURIComponent(ruc)}${verify ? '?verificar=1' : ''}`, { headers, signal });
     if (!res.ok) await throwFromResponse(res, 'Error consultando RUC');
     return flattenRucPreview(await res.json());
 };

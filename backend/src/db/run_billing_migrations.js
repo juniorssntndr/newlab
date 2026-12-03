@@ -8,7 +8,12 @@ dotenv.config();
 const { Pool } = pg;
 const pool = new Pool({ connectionString: process.env.DATABASE_URL });
 const directory = path.dirname(fileURLToPath(import.meta.url));
-const files = ['migration_912_billing_delivery_safety.sql', 'migration_913_billing_phase2.sql'];
+const files = [
+    'migration_912_billing_delivery_safety.sql',
+    'migration_913_billing_phase2.sql',
+    'migration_923_comprobante_pedidos.sql',
+    'migration_946_factura_archivos.sql'
+];
 
 try {
     const client = await pool.connect();
