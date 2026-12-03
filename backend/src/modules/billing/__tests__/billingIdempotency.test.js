@@ -1,7 +1,42 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { makeBillingService } from '../application/services/billingService.js';
+import { makeBillingPgRepository } from '../infrastructure/repositories/billingPgRepository.js';
 import { snapshotFixture, issuerFixture } from './fixtures/billingAclFixtures.js';
+
+test('inserts an invoice before linking all its orders and commits them together', async () => {
+    const writes = [];
+    const connection = {
+        async query(sql, params) {
+            const statement = sql.trim();
+            if (statement.startsWith('SELECT')) return { rows: [] };
+            const table = statement.match(/^INSERT INTO (\w+)/)?.[1];
+            writes.push(table || statement);
+            if (table === 'nl_correlativos') {
+                assert.deepEqual(params, ['01', 'F001']);
+                return { rows: [{ ultimo_correlativo: 1 }] };
+            }
+            if (table === 'nl_comprobantes') return { rows: [{ id: 501, correlativo: 1 }] };
+            if (table === 'nl_comprobante_pedidos') {
+                assert.deepEqual(params, [501, [100, 101]]);
+            }
+            return { rows: [] };
+        },
+        release() {
+            writes.push('release');
+        }
+    };
+    const repository = makeBillingPgRepository({ pool: { connect: async () => connection } });
+    const result = await repository.saveDraft({
+        orderId: '100',
+        serie: 'F001',
+        subtotal: { amount: 200 },
+        igv: { amount: 36 },
+        total: { amount: 236 }
+    }, { tipoComprobante: '01', orderIds: [101, 100] });
+    assert.deepEqual(result, { draftId: '501', correlativo: '1' });
+    assert.deepEqual(writes, ['BEGIN', 'nl_correlativos', 'nl_comprobantes', 'nl_comprobante_pedidos', 'COMMIT', 'release']);
+});
 
 test('BillingService Idempotency: does not call provider or burn correlativo when already issued', async () => {
     let issueCalls = 0;

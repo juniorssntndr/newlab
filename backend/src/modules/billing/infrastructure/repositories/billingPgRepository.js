@@ -348,12 +348,6 @@ export const makeBillingPgRepository = ({ pool }) => ({
                  RETURNING ultimo_correlativo`,
                 [resolved.tipoComprobante, resolved.serie]
             );
-            await client.query(
-                `INSERT INTO nl_comprobante_pedidos (comprobante_id, pedido_id)
-                 SELECT $1, pedido_id FROM unnest($2::int[]) AS pedidos(pedido_id) ON CONFLICT DO NOTHING`,
-                [insertResult.rows[0].id, orderIds]
-            );
-
             const correlativo = Number(correlativoResult.rows[0].ultimo_correlativo);
             const issueDate = draft.issueDateIso ? fiscalIssueDay(draft.issueDateIso) : null;
             const receptor = draft.receptor || null;
@@ -413,6 +407,11 @@ export const makeBillingPgRepository = ({ pool }) => ({
                 receptor?.ubigeo ? String(receptor.ubigeo) : null,
                 receptorDocumento ? new Date() : null
             ]
+            );
+            await client.query(
+                `INSERT INTO nl_comprobante_pedidos (comprobante_id, pedido_id)
+                 SELECT $1, pedido_id FROM unnest($2::int[]) AS pedidos(pedido_id) ON CONFLICT DO NOTHING`,
+                [insertResult.rows[0].id, orderIds]
             );
             await client.query('COMMIT');
             return {
