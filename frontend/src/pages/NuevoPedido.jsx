@@ -97,8 +97,6 @@ const NuevoPedido = () => {
     const [form, setForm] = useState({
         clinica_id: user?.clinica_id || '',
         paciente_nombre: '',
-        paciente_sexo: '',
-        paciente_edad: '',
         fecha_entrega: '',
         observaciones: '',
     });
@@ -554,27 +552,16 @@ const NuevoPedido = () => {
         setMacroStep('paciente');
     };
 
-    const patientAge = String(form.paciente_edad ?? '').trim();
-    const patientAgeValid = /^\d{1,3}$/.test(patientAge) && Number(patientAge) <= 120;
     const patientNameValid = Boolean(form.paciente_nombre?.trim());
-    const patientSexValid = ['femenino', 'masculino'].includes(form.paciente_sexo);
     const patientClinicValid = Boolean(form.clinica_id);
     const patientNameInvalid = patientAdvanceAttempted && !patientNameValid;
-    const patientSexInvalid = patientAdvanceAttempted && !patientSexValid;
-    const patientAgeInvalid = patientAdvanceAttempted && !patientAgeValid;
     const patientClinicInvalid = patientAdvanceAttempted && !patientClinicValid;
-    const showPatientError = patientNameInvalid || patientSexInvalid || patientAgeInvalid || patientClinicInvalid;
+    const showPatientError = patientNameInvalid || patientClinicInvalid;
 
     const continueFromPaciente = () => {
-        if (!patientClinicValid || !patientNameValid || !patientSexValid || !patientAgeValid) {
+        if (!patientClinicValid || !patientNameValid) {
             setPatientAdvanceAttempted(true);
-            const firstInvalidId = !patientClinicValid
-                ? 'wizard-clinica'
-                : !patientNameValid
-                    ? 'wizard-paciente'
-                    : !patientSexValid
-                        ? 'wizard-paciente-sexo-femenino'
-                        : 'wizard-paciente-edad';
+            const firstInvalidId = !patientClinicValid ? 'wizard-clinica' : 'wizard-paciente';
             requestAnimationFrame(() => document.getElementById(firstInvalidId)?.focus());
             return;
         }
@@ -820,69 +807,12 @@ const NuevoPedido = () => {
                                         />
                                     </div>
 
-                                    <div className="order-wizard-paciente-meta-row">
-                                        <div className="form-group">
-                                            <span className="form-label order-wizard-paciente-label" id="wizard-paciente-sexo-label">
-                                                <i className="bi bi-gender-ambiguous" aria-hidden="true"></i>
-                                                <span>Sexo <span className="order-wizard-required" aria-hidden="true">*</span></span>
-                                            </span>
-                                            <div className="order-wizard-sexo-toggle" role="group" aria-labelledby="wizard-paciente-sexo-label" aria-invalid={patientSexInvalid} aria-describedby={patientSexInvalid ? 'wizard-paciente-error' : undefined}>
-                                                <button
-                                                    id="wizard-paciente-sexo-femenino"
-                                                    type="button"
-                                                    className={`order-wizard-sexo-btn${form.paciente_sexo === 'femenino' ? ' is-active' : ''}`}
-                                                    onClick={() => setForm((prev) => ({ ...prev, paciente_sexo: prev.paciente_sexo === 'femenino' ? '' : 'femenino' }))}
-                                                    aria-pressed={form.paciente_sexo === 'femenino'}
-                                                    aria-label="Femenino"
-                                                    aria-invalid={patientSexInvalid}
-                                                    aria-describedby={patientSexInvalid ? 'wizard-paciente-error' : undefined}
-                                                >
-                                                    <i className="bi bi-gender-female" aria-hidden="true"></i>
-                                                    <span className="order-wizard-sexo-text-full">Femenino</span>
-                                                    <span className="order-wizard-sexo-text-short">F</span>
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    className={`order-wizard-sexo-btn${form.paciente_sexo === 'masculino' ? ' is-active' : ''}`}
-                                                    onClick={() => setForm((prev) => ({ ...prev, paciente_sexo: prev.paciente_sexo === 'masculino' ? '' : 'masculino' }))}
-                                                    aria-pressed={form.paciente_sexo === 'masculino'}
-                                                    aria-label="Masculino"
-                                                    aria-invalid={patientSexInvalid}
-                                                    aria-describedby={patientSexInvalid ? 'wizard-paciente-error' : undefined}
-                                                >
-                                                    <i className="bi bi-gender-male" aria-hidden="true"></i>
-                                                    <span className="order-wizard-sexo-text-full">Masculino</span>
-                                                    <span className="order-wizard-sexo-text-short">M</span>
-                                                </button>
-                                            </div>
-                                        </div>
-
-                                        <div className="form-group">
-                                            <label className="form-label order-wizard-paciente-label" htmlFor="wizard-paciente-edad">
-                                                <i className="bi bi-calendar2-week" aria-hidden="true"></i>
-                                                <span>Edad <span className="order-wizard-required" aria-hidden="true">*</span></span>
-                                            </label>
-                                            <input
-                                                id="wizard-paciente-edad"
-                                                type="number"
-                                                min="0"
-                                                max="120"
-                                                className="form-input order-wizard-paciente-control"
-                                                value={form.paciente_edad}
-                                                onChange={(e) => setForm((prev) => ({ ...prev, paciente_edad: e.target.value }))}
-                                                placeholder="Ej. 34"
-                                                inputMode="numeric"
-                                                required
-                                                aria-required="true"
-                                                aria-invalid={patientAgeInvalid}
-                                                aria-describedby={patientAgeInvalid ? 'wizard-paciente-error' : undefined}
-                                            />
-                                        </div>
-                                    </div>
                                     {showPatientError ? (
                                         <div id="wizard-paciente-error" className="order-wizard-paciente-error" role="alert">
                                             <i className="bi bi-exclamation-circle" aria-hidden="true"></i>
-                                            Introduce los datos para continuar.
+                                            {patientClinicInvalid
+                                                ? 'Selecciona la clínica para continuar.'
+                                                : 'Ingresa el nombre del paciente para continuar.'}
                                         </div>
                                     ) : null}
                                 </div>
@@ -1000,17 +930,6 @@ const NuevoPedido = () => {
                                             </span>
                                             <div className="order-wizard-confirm-patient-row">
                                                 <strong>{form.paciente_nombre}</strong>
-                                                {(form.paciente_sexo || form.paciente_edad) && (
-                                                    <span className="order-wizard-confirm-meta-badge">
-                                                        {form.paciente_sexo && (
-                                                            <i className={`bi ${form.paciente_sexo === 'femenino' ? 'bi-gender-female' : 'bi-gender-male'}`} aria-hidden="true" />
-                                                        )}
-                                                        {[
-                                                            form.paciente_sexo ? (form.paciente_sexo === 'femenino' ? 'Femenino' : 'Masculino') : null,
-                                                            form.paciente_edad ? `${form.paciente_edad} años` : null
-                                                        ].filter(Boolean).join(' · ')}
-                                                    </span>
-                                                )}
                                             </div>
                                             {!isClient && selectedClinic?.nombre && (
                                                 <div className="order-wizard-confirm-clinic-row">
