@@ -7,7 +7,7 @@ import FormDatePicker from '../components/FormDatePicker.jsx';
 import CustomSelect from '../components/CustomSelect.jsx';
 import { useAuth } from '../state/AuthContext.jsx';
 import { useFinanceCatalogsQuery } from '../modules/finance/queries/useFinanceCatalogsQuery.js';
-import { useFinanceMovementsQuery } from '../modules/finance/queries/useFinanceMovementsQuery.js';
+import { useFinanceExpenseCategoryQuery, useFinanceMovementsQuery } from '../modules/finance/queries/useFinanceMovementsQuery.js';
 import { useFacturacionListQuery } from '../modules/finance/queries/useFacturacionListQuery.js';
 import { useActiveCashSessionQuery } from '../modules/finance/queries/useActiveCashSessionQuery.js';
 import { useCashSessionsQuery } from '../modules/finance/queries/useCashSessionsQuery.js';
@@ -593,6 +593,9 @@ const CajaGastos = () => {
     const navigate = useNavigate();
     const [searchParams, setSearchParams] = useSearchParams();
     const urlTab = searchParams.get('tab');
+    const expenseCategory = urlTab === 'gastos' ? searchParams.get('categoria') : null;
+    const expenseFrom = searchParams.get('from');
+    const expenseTo = searchParams.get('to');
     const [currentTab, setCurrentTab] = useState(urlTab || 'registro');
 
     useEffect(() => {
@@ -993,6 +996,11 @@ const CajaGastos = () => {
         search: movSearch
     }), [movSearch]);
     const movimientosQuery = useFinanceMovementsQuery({ filters: movementsFilters });
+    const expenseCategoryQuery = useFinanceExpenseCategoryQuery({
+        category: expenseCategory,
+        from: expenseFrom,
+        to: expenseTo
+    });
     const facturacionQuery = useFacturacionListQuery(currentTab === 'facturacion');
     const [facturacionSearch, setFacturacionSearch] = useState('');
     const activeCashSessionQuery = useActiveCashSessionQuery();
@@ -1101,13 +1109,13 @@ const CajaGastos = () => {
 
     // Aviso / modal pop up de apertura al ingresar a cobros o gastos si la caja está cerrada
     useEffect(() => {
-        if (!activeCashSessionQuery.isLoading && !activeSession && !hasAutoOpenedAperturaRef.current) {
+        if (!expenseCategory && !activeCashSessionQuery.isLoading && !activeSession && !hasAutoOpenedAperturaRef.current) {
             if (currentTab === 'registro' || currentTab === 'gastos') {
                 hasAutoOpenedAperturaRef.current = true;
                 setAperturaModalOpen(true);
             }
         }
-    }, [activeCashSessionQuery.isLoading, activeSession, currentTab]);
+    }, [expenseCategory, activeCashSessionQuery.isLoading, activeSession, currentTab]);
 
     const categoriasByGroup = catalogosQuery.data?.categorias_gasto || FALLBACK_CATEGORIES;
     const categoryOptions = useMemo(() => {
@@ -1306,6 +1314,10 @@ const CajaGastos = () => {
     }, [periodMovimientos, tipoFilter, originFilter, sustentoFilter]);
 
     const scopedEgresos = useMemo(() => {
+        if (expenseCategory) {
+            return expenseCategoryQuery.data?.pages.flatMap(({ rows }) => rows) ?? [];
+        }
+
         return movimientos.filter((m) => {
             if (m.tipo !== 'egreso') return false;
             if (m.tipo === 'retiro_socio' || m.grupo_gasto === 'patrimonio_socio') return false;
@@ -1324,7 +1336,7 @@ const CajaGastos = () => {
             }
             return true;
         });
-    }, [movimientos, activeGastosScope, activeSession, todayDateStr]);
+    }, [expenseCategory, expenseCategoryQuery.data, movimientos, activeGastosScope, activeSession, todayDateStr]);
 
     // Movimientos que pertenecen estrictamente al turno/sesión en consulta
     const sessionMovimientosForReport = useMemo(() => {
@@ -3112,9 +3124,9 @@ const CajaGastos = () => {
 
             {/* TAB 2: REGISTRO DE GASTOS */}
             {currentTab === 'gastos' && (
-                <div className="register-ops-layout cobros-ops-layout">
+                <div className={expenseCategory ? undefined : 'register-ops-layout cobros-ops-layout'}>
                     {/* Panel Izquierdo: Formulario de Gasto / Egreso */}
-                    <section className="card expenses-create-card finance-entry-card gasto-entry-card">
+                    {!expenseCategory && <section className="card expenses-create-card finance-entry-card gasto-entry-card">
                         <div className="expenses-panel-head finance-entry-head" style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: '12px', marginBottom: 'var(--space-4)' }}>
                             <div className="gasto-icon-badge">
                                 <i className="bi bi-wallet2" aria-hidden="true"></i>
@@ -3284,7 +3296,7 @@ const CajaGastos = () => {
                                 </button>
                             </div>
                         </form>
-                    </section>
+                    </section>}
 
                     {/* Panel Derecho: Gastos Registrados en el Turno */}
                     <section className="card expenses-table-card">
@@ -3292,19 +3304,28 @@ const CajaGastos = () => {
                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%', flexWrap: 'wrap', gap: '8px' }}>
                                 <div>
                                     <h2 className="card-title" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                        {activeGastosScope === 'turno' ? 'Gastos del Turno' : (activeGastosScope === 'dia' ? 'Gastos de Hoy' : 'Histórico de Gastos')}
+                                        {expenseCategory
+                                            ? formatCategoriaGasto(expenseCategory)
+                                            : (activeGastosScope === 'turno' ? 'Gastos del Turno' : (activeGastosScope === 'dia' ? 'Gastos de Hoy' : 'Histórico de Gastos'))}
                                         <span className="badge badge-subtle" style={{ fontSize: '0.72rem', fontWeight: 600 }}>
                                             {scopedEgresos.length} {scopedEgresos.length === 1 ? 'registro' : 'registros'}
+                                            {expenseCategory && expenseCategoryQuery.hasNextPage ? ' cargados' : ''}
                                         </span>
                                     </h2>
                                     <p className="expenses-panel-sub">
-                                        {activeGastosScope === 'turno'
-                                            ? (activeSession ? `Egresos registrados en la sesión actual (${activeSession.turno ? activeSession.turno.toUpperCase() : 'ACTIVA'})` : 'Egresos del turno')
-                                            : (activeGastosScope === 'dia' ? 'Todos los egresos registrados hoy' : 'Todos los egresos históricos')}
+                                        {expenseCategory
+                                            ? `Gastos por categoría${expenseFrom && expenseTo ? `: ${formatDateShort(expenseFrom)} – ${formatDateShort(expenseTo)}` : ''}`
+                                            : (activeGastosScope === 'turno'
+                                                ? (activeSession ? `Egresos registrados en la sesión actual (${activeSession.turno ? activeSession.turno.toUpperCase() : 'ACTIVA'})` : 'Egresos del turno')
+                                                : (activeGastosScope === 'dia' ? 'Todos los egresos registrados hoy' : 'Todos los egresos históricos'))}
                                     </p>
                                 </div>
                                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                                    <div className="segmented-control" role="group" aria-label="Alcance de egresos">
+                                    {expenseCategory ? (
+                                        <button type="button" className="btn btn-secondary btn-sm" onClick={() => handleTabChange('gastos')}>
+                                            <i className="bi bi-x-lg" aria-hidden="true" /> Quitar filtro
+                                        </button>
+                                    ) : <div className="segmented-control" role="group" aria-label="Alcance de egresos">
                                         <button
                                             type="button"
                                             className={`segmented-control__btn${activeGastosScope === 'turno' ? ' is-active' : ''}`}
@@ -3329,13 +3350,13 @@ const CajaGastos = () => {
                                         >
                                             Histórico
                                         </button>
-                                    </div>
+                                    </div>}
                                 </div>
                             </div>
                         </div>
 
                         {/* KPI Banner de Egresos */}
-                        {(() => {
+                        {!expenseCategory && (() => {
                             const totalCash = activeGastosScope === 'turno' && activeSession
                                 ? resumenEnVivo.total_egresos_efectivo
                                 : scopedEgresos.filter(m => m.tipo_fondo === 'caja').reduce((acc, m) => acc + Number(m.monto || 0), 0);
@@ -3456,7 +3477,18 @@ const CajaGastos = () => {
                                     )}
 
                                     {/* Lista de Egresos */}
-                                    {allEgresos.length === 0 ? (
+                                    {expenseCategory && expenseCategoryQuery.isPending ? (
+                                        <p role="status" className="empty-state">Cargando gastos de la categoría…</p>
+                                    ) : expenseCategory && expenseCategoryQuery.isError && !expenseCategoryQuery.data ? (
+                                        <div className="empty-state">
+                                            <p role="alert">No se pudieron cargar los gastos de esta categoría.</p>
+                                            <button type="button" className="btn btn-secondary btn-sm" onClick={() => expenseCategoryQuery.refetch()}>
+                                                Reintentar
+                                            </button>
+                                        </div>
+                                    ) : expenseCategory && allEgresos.length === 0 ? (
+                                        <p className="empty-state">No hay gastos para esta categoría en el período seleccionado.</p>
+                                    ) : allEgresos.length === 0 ? (
                                         <div className="empty-state" style={{ padding: '36px 16px', textAlign: 'center' }}>
                                             <div style={{
                                                 width: '52px',
@@ -3660,6 +3692,19 @@ const CajaGastos = () => {
                                                     </div>
                                                 );
                                             })}
+                                        </div>
+                                    )}
+                                    {expenseCategory && expenseCategoryQuery.hasNextPage && (
+                                        <div style={{ marginTop: 'var(--space-3)', textAlign: 'center' }}>
+                                            {expenseCategoryQuery.isFetchNextPageError && <p role="alert">No se pudieron cargar más gastos.</p>}
+                                            <button
+                                                type="button"
+                                                className="btn btn-secondary btn-sm"
+                                                onClick={() => expenseCategoryQuery.fetchNextPage()}
+                                                disabled={expenseCategoryQuery.isFetchingNextPage}
+                                            >
+                                                {expenseCategoryQuery.isFetchingNextPage ? 'Cargando…' : 'Cargar más gastos'}
+                                            </button>
                                         </div>
                                     )}
                                 </>

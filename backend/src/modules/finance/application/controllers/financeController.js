@@ -50,10 +50,12 @@ export const makeFinanceController = ({ financeService }) => ({
                     tipo: req.query.tipo,
                     tipo_fondo: req.query.tipo_fondo,
                     grupo_gasto: req.query.grupo_gasto,
+                    categoria_gasto: req.query.categoria_gasto,
                     from: req.query.from,
                     to: req.query.to,
                     search: req.query.search,
-                    limit: req.query.limit
+                    limit: req.query.limit,
+                    offset: req.query.offset
                 }
             });
 

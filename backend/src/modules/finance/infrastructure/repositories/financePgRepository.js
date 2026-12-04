@@ -136,7 +136,8 @@ export const makeFinancePgRepository = ({ pool }) => ({
         return result.rows;
     },
     listMovements: async ({ user, filters = {} }) => {
-        const { tipo, tipo_fondo, grupo_gasto, from, to, search, limit } = filters;
+        const { tipo, tipo_fondo, grupo_gasto, categoria_gasto, from, to, search, limit, offset } = filters;
+        const hasCategory = typeof categoria_gasto === 'string' && categoria_gasto.length > 0;
         const params = [];
         let where = "WHERE 1=1 AND m.tipo IN ('ingreso', 'egreso') AND COALESCE(m.grupo_gasto, '') != 'patrimonio_socio'";
 
@@ -147,6 +148,10 @@ export const makeFinancePgRepository = ({ pool }) => ({
         if (grupo_gasto) {
             params.push(grupo_gasto);
             where += ` AND m.grupo_gasto = $${params.length}`;
+        }
+        if (hasCategory) {
+            params.push(categoria_gasto);
+            where += ` AND COALESCE(NULLIF(m.categoria_gasto, ''), 'sin_categoria') = $${params.length}`;
         }
         if (tipo_fondo) {
             params.push(tipo_fondo);
@@ -172,6 +177,10 @@ export const makeFinancePgRepository = ({ pool }) => ({
 
         const queryLimit = Math.min(Math.max(parseInt(limit || 80, 10), 1), 1000);
         params.push(queryLimit);
+        const limitParam = params.length;
+        const queryOffset = Number(offset || 0);
+        const paginated = hasCategory && Number.isSafeInteger(queryOffset) && queryOffset > 0;
+        if (paginated) params.push(queryOffset);
 
         const result = await pool.query(
             `SELECT m.*
@@ -339,8 +348,8 @@ export const makeFinancePgRepository = ({ pool }) => ({
                  WHERE (p.metodo IS NULL OR p.metodo != 'saldo_favor') AND p.movimiento_id IS NULL
              ) m
              ${where}
-             ORDER BY m.fecha_movimiento DESC, m.created_at DESC
-             LIMIT $${params.length}`,
+             ORDER BY m.fecha_movimiento DESC, m.created_at DESC${hasCategory ? ', m.id DESC, m.origen DESC' : ''}
+             LIMIT $${limitParam}${paginated ? ` OFFSET $${params.length}` : ''}`,
             params
         );
 

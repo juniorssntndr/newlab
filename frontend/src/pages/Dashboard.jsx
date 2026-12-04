@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { Chart as ChartJS, ArcElement, Tooltip, Legend, CategoryScale, LinearScale, BarElement } from 'chart.js';
-import { Doughnut, Bar } from 'react-chartjs-2';
+import { Bar } from 'react-chartjs-2';
 import { useAuth } from '../state/AuthContext.jsx';
 import { useDashboardStatsQuery } from '../modules/dashboard/queries/useDashboardStatsQuery.js';
 import { useDashboardFinanceQuery } from '../modules/dashboard/queries/useDashboardFinanceQuery.js';
@@ -106,6 +106,12 @@ const formatCurrency = (value) => {
     if (Number.isNaN(number)) return 'S/. 0.00';
     return `S/. ${number.toFixed(2)}`;
 };
+
+const expenseChartAmount = new Intl.NumberFormat('es-PE', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+});
+const formatExpenseChartAmount = (value) => `S/. ${expenseChartAmount.format(value)}`;
 
 const toNumber = (value) => {
     const number = parseFloat(value || 0);
@@ -381,23 +387,6 @@ const Dashboard = () => {
         .filter((item) => item.total > 0)
         .sort((a, b) => b.total - a.total)
         .slice(0, 6);
-    const gastosDonutData = {
-        labels: gastoCategoriasTop.map((row) => formatCategoriaGasto(row?.categoria)),
-        datasets: [{
-            data: gastoCategoriasTop.map((row) => toNumber(row?.total)),
-            backgroundColor: [
-                dashboardPalette.red,
-                dashboardPalette.orange,
-                dashboardPalette.amber,
-                dashboardPalette.sky,
-                dashboardPalette.violet,
-                dashboardPalette.emerald
-            ],
-            borderWidth: 0,
-            borderRadius: 4
-        }]
-    };
-
     const topClinicasEstrategico = (estrategicos.top_clinicas_periodo || []).slice(0, strategicTopN);
     const topProductosEstrategico = (estrategicos.top_productos_periodo || []).slice(0, strategicTopN);
     const topClinicaActual = topClinicasEstrategico[0] || null;
@@ -969,368 +958,80 @@ const Dashboard = () => {
         );
     };
 
-    const renderGastosCalloutDonutChart = () => {
-        const totalGastos = gastoCategoriasTop.reduce((sum, item) => sum + toNumber(item?.total), 0);
-        if (!gastoCategoriasTop.length || totalGastos <= 0) {
+    const renderExpenseCategoryChart = () => {
+        const total = gastoCategoriasTop.reduce((sum, item) => sum + item.total, 0);
+        if (!total) {
             return (
-                <div className="empty-state" style={{ padding: '32px 0' }}>
+                <div className="empty-state">
                     <p className="empty-state-text">No hay egresos registrados</p>
                 </div>
             );
         }
 
-        const categoryColors = [
-            dashboardPalette.red,
-            dashboardPalette.orange,
-            dashboardPalette.amber,
-            dashboardPalette.sky,
-            dashboardPalette.violet,
-            dashboardPalette.emerald
+        const colors = [
+            dashboardPalette.red, dashboardPalette.orange, dashboardPalette.amber,
+            dashboardPalette.sky, dashboardPalette.violet, dashboardPalette.emerald
         ];
+        // The response carries the effective range, even while a new range is fetching.
+        const range = finance.filtros ?? financeRange;
+        const point = (radius, angle) => [
+            100 + radius * Math.cos(angle),
+            100 + radius * Math.sin(angle)
+        ].join(' ');
+        const fullTurn = Math.PI * 2;
+        let start = -Math.PI / 2;
 
-        const formattedCategories = gastoCategoriasTop.map((item, idx) => {
-            const label = formatCategoriaGasto(item?.categoria);
-            const total = toNumber(item?.total);
-            const pct = totalGastos > 0 ? Math.round((total / totalGastos) * 100) : 0;
+        const categories = gastoCategoriasTop.map(({ categoria, total: amount }, index) => {
+            const angle = (amount / total) * fullTurn;
+            const end = start + Math.min(angle, fullTurn - 0.001);
+            const arc = angle > Math.PI ? 1 : 0;
+            const path = `M ${point(88, start)} A 88 88 0 ${arc} 1 ${point(88, end)} L ${point(64, end)} A 64 64 0 ${arc} 0 ${point(64, start)} Z`;
+            start += angle;
+
+            const params = new URLSearchParams({ tab: 'gastos', categoria });
+            if (range.from) params.set('from', range.from);
+            if (range.to) params.set('to', range.to);
             return {
-                categoria: item?.categoria,
-                label,
-                total,
-                pct,
-                color: categoryColors[idx % categoryColors.length]
+                categoria,
+                label: formatCategoriaGasto(categoria),
+                amount: formatExpenseChartAmount(amount),
+                percent: Math.round((amount / total) * 100),
+                color: colors[index],
+                path,
+                to: `/caja-gastos?${params}`
             };
-        }).filter(item => item.total > 0);
-
-        const viewBoxWidth = 540;
-        const viewBoxHeight = 280;
-        const cx = 270;
-        const cy = 140;
-        const outerRadius = 88;
-        const innerRadius = 64;
-
-        let currentAngle = -Math.PI / 2;
-
-        const rawSlices = formattedCategories.map((item) => {
-            const sliceAngle = (item.total / totalGastos) * 2 * Math.PI;
-            const startAngle = currentAngle;
-            const endAngle = currentAngle + sliceAngle;
-            const midAngle = startAngle + sliceAngle / 2;
-            currentAngle = endAngle;
-
-            const isFull = sliceAngle >= 2 * Math.PI - 0.001;
-            const effEnd = isFull ? startAngle + 2 * Math.PI - 0.001 : endAngle;
-            const largeArcFlag = sliceAngle > Math.PI ? 1 : 0;
-
-            const x1 = cx + outerRadius * Math.cos(startAngle);
-            const y1 = cy + outerRadius * Math.sin(startAngle);
-            const x2 = cx + outerRadius * Math.cos(effEnd);
-            const y2 = cy + outerRadius * Math.sin(effEnd);
-            const x3 = cx + innerRadius * Math.cos(effEnd);
-            const y3 = cy + innerRadius * Math.sin(effEnd);
-            const x4 = cx + innerRadius * Math.cos(startAngle);
-            const y4 = cy + innerRadius * Math.sin(startAngle);
-
-            const pathData = `M ${x1} ${y1} A ${outerRadius} ${outerRadius} 0 ${largeArcFlag} 1 ${x2} ${y2} L ${x3} ${y3} A ${innerRadius} ${innerRadius} 0 ${largeArcFlag} 0 ${x4} ${y4} Z`;
-
-            const p1x = cx + (outerRadius + 3) * Math.cos(midAngle);
-            const p1y = cy + (outerRadius + 3) * Math.sin(midAngle);
-
-            return {
-                ...item,
-                pathData,
-                midAngle,
-                p1x,
-                p1y
-            };
-        });
-
-        // 1. Initial side assignment based on midAngle cosine
-        rawSlices.forEach((slice) => {
-            slice.isRight = Math.cos(slice.midAngle) >= 0;
-        });
-
-        // 2. Intelligent polar balancing preserving 45° angle
-        balancePolarSlices(rawSlices);
-
-        // 3. Initial leader vertical target (p2y)
-        rawSlices.forEach((slice) => {
-            const dyMag = 28;
-            const dy = Math.sin(slice.midAngle) >= 0 ? dyMag : -dyMag;
-            slice.p2y = Math.max(20, Math.min(viewBoxHeight - 24, slice.p1y + dy));
-        });
-
-        // 4. Anti-collision spacing preserving topological planarity + STRICT 45° DIAGONAL
-        const adjustSpacing = (items, isRightSide) => {
-            if (items.length > 1) {
-                // CRITICAL: Sort by anchor Y (p1y) ascending so vertical order matches perimeter topology
-                items.sort((a, b) => a.p1y - b.p1y);
-
-                const minGap = 40;
-                for (let i = 1; i < items.length; i++) {
-                    if (items[i].p2y - items[i - 1].p2y < minGap) {
-                        items[i].p2y = items[i - 1].p2y + minGap;
-                    }
-                }
-
-                const maxAllowedY = viewBoxHeight - 24;
-                const overflow = items[items.length - 1].p2y - maxAllowedY;
-                if (overflow > 0) {
-                    for (let i = items.length - 1; i >= 0; i--) {
-                        items[i].p2y -= overflow;
-                    }
-                    for (let i = 0; i < items.length; i++) {
-                        items[i].p2y = Math.max(20 + i * minGap, items[i].p2y);
-                    }
-                }
-            }
-
-            items.forEach((slice) => {
-                // Guard: Enforce minimum vertical travel so diagonal is never flat
-                const minDy = 22;
-                if (Math.abs(slice.p2y - slice.p1y) < minDy) {
-                    slice.p2y = slice.p1y + (slice.p2y >= slice.p1y ? minDy : -minDy);
-                }
-
-                // Mathematical 45° lock: |dx| === |dy|
-                const travel = Math.abs(slice.p2y - slice.p1y);
-                slice.p2x = isRightSide ? slice.p1x + travel : slice.p1x - travel;
-
-                slice.p3y = slice.p2y;
-                const hLen = 95;
-                slice.p3x = isRightSide
-                    ? Math.min(viewBoxWidth - 12, slice.p2x + hLen)
-                    : Math.max(12, slice.p2x - hLen);
-            });
-        };
-
-        const rightItems = rawSlices.filter(s => s.isRight);
-        const leftItems = rawSlices.filter(s => !s.isRight);
-        adjustSpacing(rightItems, true);
-        adjustSpacing(leftItems, false);
-
-        const mobileCx = 100;
-        const mobileCy = 100;
-        const mobileOuterR = 80;
-        const mobileInnerR = 56;
-        let mobileAngle = -Math.PI / 2;
-        const mobileGastosSlices = rawSlices.map((item) => {
-            const sliceAngle = (item.total / totalGastos) * 2 * Math.PI;
-            const startA = mobileAngle;
-            const endA = mobileAngle + sliceAngle;
-            mobileAngle = endA;
-
-            const isFull = sliceAngle >= 2 * Math.PI - 0.001;
-            const effEnd = isFull ? startA + 2 * Math.PI - 0.001 : endA;
-            const largeArcFlag = sliceAngle > Math.PI ? 1 : 0;
-
-            const x1 = mobileCx + mobileOuterR * Math.cos(startA);
-            const y1 = mobileCy + mobileOuterR * Math.sin(startA);
-            const x2 = mobileCx + mobileOuterR * Math.cos(effEnd);
-            const y2 = mobileCy + mobileOuterR * Math.sin(effEnd);
-            const x3 = mobileCx + mobileInnerR * Math.cos(effEnd);
-            const y3 = mobileCy + mobileInnerR * Math.sin(effEnd);
-            const x4 = mobileCx + mobileInnerR * Math.cos(startA);
-            const y4 = mobileCy + mobileInnerR * Math.sin(startA);
-
-            const pathData = `M ${x1} ${y1} A ${mobileOuterR} ${mobileOuterR} 0 ${largeArcFlag} 1 ${x2} ${y2} L ${x3} ${y3} A ${mobileInnerR} ${mobileInnerR} 0 ${largeArcFlag} 0 ${x4} ${y4} Z`;
-
-            return { ...item, pathData };
         });
 
         return (
-            <div className="dashboard-callout-donut-wrapper" style={{ padding: '0' }}>
-                <svg
-                    viewBox={`0 0 ${viewBoxWidth} ${viewBoxHeight}`}
-                    className="dashboard-callout-donut-svg dashboard-callout-donut-desktop"
-                    style={{ width: '100%', height: 'auto', maxHeight: '280px', overflow: 'visible' }}
-                    role="img"
-                    aria-label={`Distribución de egresos y gastos. Total: S/. ${totalGastos.toFixed(2)}`}
-                >
-                    {/* Outer subtle tech guide ring */}
-                    <circle
-                        cx={cx}
-                        cy={cy}
-                        r={outerRadius + 8}
-                        fill="none"
-                        stroke="var(--color-border, rgba(0, 0, 0, 0.06))"
-                        strokeWidth="1"
-                        strokeDasharray="3 4"
-                        pointerEvents="none"
-                    />
-
-                    {/* Donut Slices */}
-                    {rawSlices.map((slice) => (
-                        <path
-                            key={slice.categoria}
-                            d={slice.pathData}
-                            fill={slice.color}
-                            className="dashboard-callout-slice"
-                            onClick={() => navigate('/caja-gastos')}
-                            style={{ cursor: 'pointer', transition: 'filter 0.2s, transform 0.2s' }}
-                        >
-                            <title>{`${slice.label}: S/. ${slice.total.toFixed(2)} (${slice.pct}%)`}</title>
-                        </path>
-                    ))}
-
-                    {/* Tech Geometric Callout Leaders & Labels */}
-                    {rawSlices.map((slice) => {
-                        const linePath = `M ${slice.p1x} ${slice.p1y} L ${slice.p2x} ${slice.p2y} L ${slice.p3x} ${slice.p3y}`;
-                        const textAnchor = slice.isRight ? 'start' : 'end';
-                        const textX = slice.isRight ? slice.p2x + 4 : slice.p2x - 4;
-                        const textY = slice.p3y - 8;
-
-                        return (
-                            <g
-                                key={`callout-${slice.categoria}`}
-                                className="dashboard-callout-group"
-                                onClick={() => navigate('/caja-gastos')}
-                                style={{ cursor: 'pointer' }}
-                            >
-                                <title>{`Ver egresos de ${slice.label}`}</title>
-                                {/* Geometric Tech Leader Line */}
-                                <path
-                                    d={linePath}
-                                    fill="none"
-                                    stroke={slice.color}
-                                    strokeWidth="1.75"
-                                    strokeLinecap="square"
-                                    strokeLinejoin="miter"
-                                    opacity="0.9"
-                                />
-
-                                {/* Tech Ring / Reticle Anchor on Arc */}
-                                <circle cx={slice.p1x} cy={slice.p1y} r="3" fill="#ffffff" stroke={slice.color} strokeWidth="2" />
-
-                                {/* Terminal Tech Tick / Notch */}
-                                <line
-                                    x1={slice.p3x}
-                                    y1={slice.p3y - 4}
-                                    x2={slice.p3x}
-                                    y2={slice.p3y + 4}
-                                    stroke={slice.color}
-                                    strokeWidth="2"
-                                />
-
-                                {/* Label & Value sitting right above the ruler line */}
-                                <text
-                                    x={textX}
-                                    y={textY}
-                                    textAnchor={textAnchor}
-                                    style={{ fontFamily: 'inherit' }}
-                                >
-                                    <tspan fill="var(--color-text-secondary, #64748b)" fontSize="11px" fontWeight="700" letterSpacing="0.03em" textTransform="uppercase">
-                                        {slice.label}
-                                    </tspan>
-                                    <tspan fill="var(--color-text-primary, #0A1B33)" fontSize="14px" fontWeight="900" dx="5">
-                                        S/. {slice.total.toLocaleString('es-PE', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
-                                    </tspan>
-                                    <tspan fill={slice.color} fontSize="11px" fontWeight="800" dx="4">
-                                        ({slice.pct}%)
-                                    </tspan>
-                                </text>
-                            </g>
-                        );
-                    })}
-
-                    {/* Center Total Counter (Optimized Scale & Airy Spacing) */}
-                    <g pointerEvents="none">
-                        <text
-                            x={cx}
-                            y={cy - 2}
-                            textAnchor="middle"
-                            dominantBaseline="middle"
-                            fill="var(--color-text-primary, #0A1B33)"
-                            style={{ fontSize: '24px', fontWeight: 900, letterSpacing: '-0.02em' }}
-                        >
-                            S/. {totalGastos.toLocaleString('es-PE', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
-                        </text>
-                        <text
-                            x={cx}
-                            y={cy + 18}
-                            textAnchor="middle"
-                            dominantBaseline="middle"
-                            fill="var(--color-text-secondary, #64748b)"
-                            style={{ fontSize: '9px', fontWeight: 800, letterSpacing: '0.14em', textTransform: 'uppercase' }}
-                        >
-                            GASTOS TOTALES
-                        </text>
-                    </g>
-                </svg>
-
-                {/* Mobile Responsive Layout: Generous Donut + Organized Breakdown Grid */}
-                <div className="dashboard-donut-mobile-view">
-                    <div className="dashboard-donut-mobile-chart-wrap">
-                        <svg
-                            viewBox="0 0 200 200"
-                            className="dashboard-donut-mobile-svg"
-                            role="img"
-                            aria-label={`Distribución de egresos y gastos. Total: S/. ${totalGastos.toFixed(2)}`}
-                        >
-                            <circle
-                                cx={mobileCx}
-                                cy={mobileCy}
-                                r={mobileOuterR + 6}
-                                fill="none"
-                                stroke="var(--color-border, rgba(0, 0, 0, 0.06))"
-                                strokeWidth="1"
-                                strokeDasharray="3 4"
-                                pointerEvents="none"
-                            />
-                            {mobileGastosSlices.map((slice) => (
-                                <path
-                                    key={`mob-gasto-${slice.categoria}`}
-                                    d={slice.pathData}
-                                    fill={slice.color}
-                                    className="dashboard-callout-slice"
-                                    onClick={() => navigate('/caja-gastos')}
-                                >
-                                    <title>{`${slice.label}: S/. ${slice.total.toFixed(2)} (${slice.pct}%)`}</title>
-                                </path>
-                            ))}
-                            <g pointerEvents="none">
-                                <text
-                                    x={mobileCx}
-                                    y={mobileCy - 3}
-                                    textAnchor="middle"
-                                    dominantBaseline="middle"
-                                    fill="var(--color-text-primary, #0A1B33)"
-                                    style={{ fontSize: '20px', fontWeight: 900, letterSpacing: '-0.02em' }}
-                                >
-                                    S/. {totalGastos.toLocaleString('es-PE', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
-                                </text>
-                                <text
-                                    x={mobileCx}
-                                    y={mobileCy + 18}
-                                    textAnchor="middle"
-                                    dominantBaseline="middle"
-                                    fill="var(--color-text-secondary, #64748b)"
-                                    style={{ fontSize: '8.5px', fontWeight: 800, letterSpacing: '0.12em', textTransform: 'uppercase' }}
-                                >
-                                    GASTOS TOTALES
-                                </text>
-                            </g>
-                        </svg>
-                    </div>
-                    <div className="dashboard-donut-mobile-legend">
-                        {rawSlices.map((slice) => (
-                            <button
-                                key={`mob-legend-gasto-${slice.categoria}`}
-                                type="button"
-                                className="dashboard-donut-mobile-pill"
-                                onClick={() => navigate('/caja-gastos')}
-                            >
-                                <div className="dashboard-donut-mobile-pill-main">
-                                    <span className="dashboard-donut-mobile-dot" style={{ backgroundColor: slice.color }} />
-                                    <span className="dashboard-donut-mobile-label">{slice.label}</span>
-                                </div>
-                                <span className="dashboard-donut-mobile-val">
-                                    <strong>S/. {slice.total.toLocaleString('es-PE', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}</strong>
-                                    <small>({slice.pct}%)</small>
-                                </span>
-                            </button>
+            <div className="dashboard-finance-expenses">
+                <div className="dashboard-finance-expense-donut">
+                    <svg viewBox="0 0 200 200" className="dashboard-finance-expense-svg" aria-hidden="true">
+                        <circle cx="100" cy="100" r="94" fill="none" stroke="var(--color-border)" strokeDasharray="3 4" />
+                        {categories.map(({ categoria, color, path, to }) => (
+                            <Link key={categoria} to={to} tabIndex={-1} className="dashboard-finance-expense-slice">
+                                <path d={path} fill={color} />
+                            </Link>
                         ))}
+                    </svg>
+                    <div className="dashboard-finance-expense-total">
+                        <strong>{formatExpenseChartAmount(total)}</strong>
+                        <span>Gastos mostrados</span>
                     </div>
                 </div>
+
+                <ul className="dashboard-finance-expense-legend" aria-label="Desglose de gastos por categoría">
+                    {categories.map(({ categoria, label, amount, percent, color, to }) => (
+                        <li key={categoria}>
+                            <Link to={to} className="dashboard-finance-expense-category" aria-label={`Ver gastos de ${label}: ${amount}, ${percent}%`}>
+                                <span className="dashboard-finance-expense-dot" style={{ backgroundColor: color }} aria-hidden="true" />
+                                <span className="dashboard-finance-expense-name">{label}</span>
+                                <span className="dashboard-finance-expense-value">{amount}</span>
+                                <span className="dashboard-finance-expense-percent">{percent}%</span>
+                                <i className="bi bi-chevron-right" aria-hidden="true" />
+                            </Link>
+                        </li>
+                    ))}
+                </ul>
             </div>
         );
     };
@@ -1630,7 +1331,7 @@ const Dashboard = () => {
                         {loadingFinance ? (
                             <div className="skeleton dashboard-finance-chart-loading" />
                         ) : (
-                            renderGastosCalloutDonutChart()
+                            renderExpenseCategoryChart()
                         )}
                     </div>
                 </div>

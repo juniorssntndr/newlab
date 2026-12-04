@@ -1,8 +1,34 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createMovimientoFinancieroSchema, updateIncomeVoucherSchema } from '../../validation/schemas.js';
+import { makeFinanceController } from './application/controllers/financeController.js';
 import { makeFinanceService } from './application/services/financeService.js';
 import { makeFinancePgRepository } from './infrastructure/repositories/financePgRepository.js';
+
+test('Expense category details use exact, dated and stable pages without changing the default movement query', async () => {
+    const queries = [];
+    const pool = { query: async (sql, params) => {
+        queries.push({ sql, params });
+        return { rows: [] };
+    } };
+    const financeService = makeFinanceService({ financeRepository: makeFinancePgRepository({ pool }) });
+    const controller = makeFinanceController({ financeService });
+    const list = (query) => controller.listMovimientos(
+        { user: { tipo: 'operador' }, query },
+        { json: (rows) => rows },
+        (error) => { throw error; }
+    );
+
+    await list({ tipo: 'egreso', categoria_gasto: 'sin_categoria', from: '2026-11-01', to: '2026-11-30', limit: '101', offset: '100' });
+    assert.match(queries[0].sql, /COALESCE\(NULLIF\(m\.categoria_gasto, ''\), 'sin_categoria'\) = \$2/);
+    assert.match(queries[0].sql, /m\.tipo = \$1.*m\.fecha_movimiento >= \$3::date AND m\.fecha_movimiento <= \$4::date/);
+    assert.match(queries[0].sql, /ORDER BY m\.fecha_movimiento DESC, m\.created_at DESC, m\.id DESC, m\.origen DESC\s+LIMIT \$5 OFFSET \$6/);
+    assert.deepEqual(queries[0].params, ['egreso', 'sin_categoria', '2026-11-01', '2026-11-30', 101, 100]);
+
+    await list({ limit: '500', offset: '100' });
+    assert.match(queries[1].sql, /ORDER BY m\.fecha_movimiento DESC, m\.created_at DESC\s+LIMIT \$1$/);
+    assert.deepEqual(queries[1].params, [500]);
+});
 
 test('Actualiza el voucher de un ingreso en la tabla de su origen', async () => {
     const queries = [];
