@@ -6,6 +6,7 @@ import { useAuth } from '../state/AuthContext.jsx';
 import { fetchOrderDetail } from '../modules/orders/api/ordersApi.js';
 import { useCreateInvoiceMutation } from '../modules/billing/mutations/useCreateInvoiceMutation.js';
 import { consultarDNI, consultarRUC, guardarIdentidadLocal } from '../modules/identity/api/identityApi.js';
+import { createIdentityLookup, isLocalIdentity, recipientName } from '../modules/identity/identityLookup.js';
 import BillingConfirmModal from '../components/billing/BillingConfirmModal.jsx';
 import BillingResultModal from '../components/billing/BillingResultModal.jsx';
 import CustomSelect from '../components/CustomSelect.jsx';
@@ -38,6 +39,7 @@ export default function FacturarPedido() {
         }
         return [];
     }, [pedidosQuery, paramId]);
+    const orderKey = orderIds.join(',');
 
     const isMultiOrder = orderIds.length > 1;
 
@@ -59,6 +61,7 @@ export default function FacturarPedido() {
     const createInvoiceMutation = useCreateInvoiceMutation();
     const hydratedBatchKeyRef = useRef(null);
     const idempotencyKeyRef = useRef(null);
+    const identityLookup = useMemo(createIdentityLookup, []);
 
     const [consultando, setConsultando] = useState(false);
     const [consultaDocumento, setConsultaDocumento] = useState(null);
@@ -87,9 +90,17 @@ export default function FacturarPedido() {
         total: 0
     });
 
+    const resetIdentityLookup = () => {
+        identityLookup.cancel();
+        setConsultando(false);
+        setConsultaDocumento(null);
+        setIdentityNotInReniec(false);
+    };
+
     useEffect(() => {
         hydratedBatchKeyRef.current = null;
-    }, [orderIds.join(',')]);
+        return identityLookup.cancel;
+    }, [orderKey, identityLookup]);
 
     useEffect(() => {
         if (!pedidosList.length || hydratedBatchKeyRef.current === orderIds.join(',')) {
@@ -111,6 +122,7 @@ export default function FacturarPedido() {
             defaultTipoComprobante = '01';
         }
 
+        resetIdentityLookup();
         setTipoComprobante(defaultTipoComprobante);
         setCliente({
             tipoDoc: defaultTipoDoc,
@@ -207,42 +219,57 @@ export default function FacturarPedido() {
         recalcularTotales(nuevosItems);
     };
 
-    // Al cambiar tipo de comprobante
+    const changeRecipientDocument = (tipoDoc, numDoc) => {
+        resetIdentityLookup();
+        setCliente({ tipoDoc, numDoc, rznSocial: '', direccion: '', ubigeo: '' });
+    };
+
+    const changeRecipientField = (field, value) => {
+        if (consultando) resetIdentityLookup();
+        setCliente(prev => ({ ...prev, [field]: value }));
+    };
+
     const handleTipoComprobanteChange = (e) => {
         const value = e.target.value;
+        if (value === tipoComprobante) return;
         setTipoComprobante(value);
-        if (value === '01') {
-            setCliente(prev => ({ ...prev, tipoDoc: '6', numDoc: '', rznSocial: '' })); // Factura exige RUC
-        } else {
-            setCliente(prev => ({ ...prev, tipoDoc: '1', numDoc: '', rznSocial: '' })); // Boleta prefiere DNI
-        }
-        setConsultaDocumento(null);
-        setIdentityNotInReniec(false);
+        changeRecipientDocument(value === '01' ? '6' : '1', '');
     };
 
     const handleConsultaDocumento = async () => {
         const num = cliente.numDoc.trim().replace(/\D/g, '');
         if (!num) return;
 
-        const isDni = num.length === 8;
-        const isRuc = num.length === 11;
+        const documentType = cliente.tipoDoc;
+        const isDni = documentType === '1';
+        const isRuc = documentType === '6';
         if (!isDni && !isRuc) {
-            toast.error('El documento debe tener 8 (DNI) u 11 (RUC) dígitos.');
+            toast.error('La consulta está disponible para DNI y RUC.');
+            return;
+        }
+        if ((tipoComprobante === '01' && !isRuc) || num.length !== (isDni ? 8 : 11)) {
+            toast.error(tipoComprobante === '01' ? 'La factura requiere un RUC de 11 dígitos.'
+                : (isDni ? 'El DNI debe tener 8 dígitos.' : 'El RUC debe tener 11 dígitos.'));
             return;
         }
 
+        const signal = identityLookup.start();
+        setConsultando(true);
+        setConsultaDocumento(null);
+        setIdentityNotInReniec(false);
         try {
-            setConsultando(true);
             const data = isDni
-                ? await consultarDNI({ dni: num, headers: getHeaders() })
-                : await consultarRUC({ ruc: num, headers: getHeaders(), verify: tipoComprobante === '01' });
+                ? await consultarDNI({ dni: num, headers: getHeaders(), signal })
+                : await consultarRUC({ ruc: num, headers: getHeaders(), verify: tipoComprobante === '01', signal });
+            if (signal.aborted) return;
 
-            const nombreCompleto = isDni
-                ? ([data.nombres, data.apellidoPaterno, data.apellidoMaterno].filter(Boolean).join(' ').trim() || data.fullName || '')
-                : (data.razonSocial || data.razon_social || '');
-
+            const nombreCompleto = recipientName(documentType, data);
+            if (String(data.documentNumber).trim() !== num || !nombreCompleto) {
+                toast.error('La consulta no confirmó los datos del documento ingresado.');
+                return;
+            }
             const ubigeoObtenido = Array.isArray(data.ubigeo) ? data.ubigeo[0] : (data.ubigeo || cliente.ubigeo);
-            const fromLocal = data.source === 'local' || data.notInReniec === true;
+            const fromLocal = isLocalIdentity(data);
 
             setIdentityNotInReniec(fromLocal);
             setConsultaDocumento({
@@ -252,11 +279,6 @@ export default function FacturarPedido() {
                 condicion: data.condicion || null,
                 source: data.source || null,
             });
-
-            if (!nombreCompleto) {
-                toast.error('No se pudo extraer el nombre del documento consultado.');
-                return;
-            }
 
             if (isRuc && data.isActiveHabido === false) {
                 toast.error(
@@ -274,30 +296,29 @@ export default function FacturarPedido() {
             }));
             toast.success(
                 fromLocal
-                    ? 'Datos cargados del registro local (no constan en RENIEC/SUNAT).'
+                    ? 'Datos del registro local, no verificados por el proveedor.'
                     : 'Datos obtenidos exitosamente.'
             );
         } catch (err) {
-            console.error(err);
-            if (err.status === 401 || err.code === 'TOKEN_MISSING') {
-                toast.error('Token de consultas APISPERU inválido o ausente. Revisa EXTERNAL_API_TOKEN.', { duration: 6000 });
-            } else if (err.code === 'DOCUMENT_NOT_FOUND' || err.status === 404) {
-                setIdentityNotInReniec(true);
-                setConsultaDocumento(null);
+            if (signal.aborted) return;
+            if (err.code === 'DOCUMENT_NOT_FOUND') {
+                setIdentityNotInReniec(tipoComprobante !== '01');
                 toast.error(
-                    err.message || 'Datos no encontrados en RENIEC. Completa el nombre manualmente y se guardará al emitir.',
+                    tipoComprobante === '01'
+                        ? 'No se encontró el RUC. Verifica el número antes de emitir.'
+                        : 'No se encontró el documento. Puedes completar el nombre manualmente.',
                     { duration: 7000 }
                 );
             } else {
-                toast.error(err.message || 'Error de conexión.');
+                toast.error('La consulta de identidad no está disponible. Intenta nuevamente.');
             }
         } finally {
-            setConsultando(false);
+            if (!signal.aborted) setConsultando(false);
         }
     };
 
     const persistIdentidadLocalSiAplica = async () => {
-        if (!identityNotInReniec) return;
+        if (!identityNotInReniec || tipoComprobante === '01') return;
         const numDoc = cliente.numDoc.replace(/\D/g, '');
         const rznSocial = cliente.rznSocial.trim();
         if (!numDoc || !rznSocial) return;
@@ -609,7 +630,9 @@ export default function FacturarPedido() {
                                 </label>
                                 <CustomSelect
                                     value={cliente.tipoDoc}
-                                    onChange={(e, val) => setCliente({ ...cliente, tipoDoc: val })}
+                                    onChange={(e, val) => {
+                                        if (val !== cliente.tipoDoc) changeRecipientDocument(val, '');
+                                    }}
                                     options={TIPO_DOC_OPTIONS}
                                     aria-label="Tipo de documento de identidad"
                                 />
@@ -632,8 +655,8 @@ export default function FacturarPedido() {
                                         placeholder={tipoComprobante === '01' ? "RUC de 11 dígitos..." : "Número de documento..."}
                                         value={cliente.numDoc}
                                         onChange={e => {
-                                            setCliente({ ...cliente, numDoc: e.target.value.replace(/\D/g, '') });
-                                            setConsultaDocumento(null);
+                                            const numDoc = e.target.value.replace(/\D/g, '');
+                                            if (numDoc !== cliente.numDoc) changeRecipientDocument(cliente.tipoDoc, numDoc);
                                         }}
                                         onKeyDown={e => {
                                             if (e.key === 'Enter') {
@@ -677,13 +700,13 @@ export default function FacturarPedido() {
                                     className="form-input"
                                     placeholder="Nombre completo o razón social..."
                                     value={cliente.rznSocial}
-                                    onChange={e => setCliente({ ...cliente, rznSocial: e.target.value })}
+                                    onChange={e => changeRecipientField('rznSocial', e.target.value)}
                                     onBlur={() => { void persistIdentidadLocalSiAplica(); }}
                                     required
                                 />
                                 {identityNotInReniec && (
                                     <small style={{ color: 'var(--color-text-tertiary)', display: 'block', marginTop: 4 }}>
-                                        No consta en RENIEC/SUNAT. Se guardará en el registro local.
+                                        Datos sin verificación externa. Pueden guardarse en el registro local.
                                     </small>
                                 )}
                             </div>
@@ -704,7 +727,7 @@ export default function FacturarPedido() {
                                             style={{ paddingLeft: '2.4rem' }}
                                             placeholder="Dirección fiscal..."
                                             value={cliente.direccion}
-                                            onChange={e => setCliente({ ...cliente, direccion: e.target.value })}
+                                            onChange={e => changeRecipientField('direccion', e.target.value)}
                                             required
                                         />
                                     </div>
@@ -718,7 +741,7 @@ export default function FacturarPedido() {
                                         className="form-input"
                                         placeholder="Ej: 040109"
                                         value={cliente.ubigeo}
-                                        onChange={e => setCliente({ ...cliente, ubigeo: e.target.value })}
+                                            onChange={e => changeRecipientField('ubigeo', e.target.value)}
                                         required
                                     />
                                 </div>

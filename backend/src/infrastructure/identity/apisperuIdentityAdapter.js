@@ -46,6 +46,19 @@ const ERROR_CODES = {
     TOKEN_MISSING: 'TOKEN_MISSING',
 };
 
+function isExplicitNotFound(message) {
+    const normalized = String(message || '').trim().toLowerCase().replace(/[.!]+$/, '');
+    return /^(?:datos no encontrados(?: en (?:reniec|sunat))?|no se encontraron (?:datos|resultados)(?: (?:para|del) (?:el )?(?:documento|dni|ruc))?|(?:el )?(?:documento|dni|ruc) no (?:encontrado|encontrada|existe))$/.test(normalized);
+}
+
+function identityLookupError(type, notFound, message) {
+    const err = new Error(notFound
+        ? (type === 'dni' ? 'Datos no encontrados en RENIEC' : 'Datos no encontrados en SUNAT')
+        : (message || 'Error en proveedor externo'));
+    err.code = notFound ? ERROR_CODES.NOT_FOUND : ERROR_CODES.QUOTA;
+    return err;
+}
+
 function getToken() {
     return process.env.EXTERNAL_API_TOKEN || null;
 }
@@ -83,16 +96,8 @@ async function fetchIdentity(type, numero) {
                 e.code = ERROR_CODES.TOKEN_MISSING;
                 throw e;
             }
-            if (status === 500 && body?.message === 'Ocurrió un Error') {
-                const e = new Error(type === 'dni'
-                    ? 'Datos no encontrados en RENIEC'
-                    : 'Datos no encontrados en SUNAT');
-                e.code = ERROR_CODES.NOT_FOUND;
-                throw e;
-            }
-            const e = new Error(body?.message || 'Error en proveedor externo');
-            e.code = ERROR_CODES.QUOTA;
-            throw e;
+            const message = body?.message;
+            throw identityLookupError(type, status !== 429 && isExplicitNotFound(message), message);
         }
         if (err.code === 'ECONNABORTED' || err.code === 'ETIMEDOUT') {
             const e = new Error('Timeout consultando servicio de identidad');
@@ -105,13 +110,7 @@ async function fetchIdentity(type, numero) {
     }
 
     if (data && data.success === false) {
-        const msg = String(data.message || '').toLowerCase();
-        const notFound = msg.includes('no se encontraron') || msg.includes('no encontrado');
-        const e = new Error(notFound
-            ? (type === 'dni' ? 'Datos no encontrados en RENIEC' : 'Datos no encontrados en SUNAT')
-            : (data.message || 'Documento no encontrado'));
-        e.code = ERROR_CODES.NOT_FOUND;
-        throw e;
+        throw identityLookupError(type, isExplicitNotFound(data.message), data.message);
     }
 
     const normalized = type === 'dni'

@@ -20,7 +20,8 @@ import { useRegisterConsolidatedPaymentMutation } from '../modules/finance/mutat
 import { useCreateInvoiceMutation } from '../modules/billing/mutations/useCreateInvoiceMutation.js';
 import { downloadFiscalArchive, findFiscalComprobante, syncInvoice } from '../modules/billing/api/billingApi.js';
 import { fiscalIssueDate } from '../modules/billing/fiscalPrint.js';
-import { consultarRUC } from '../modules/identity/api/identityApi.js';
+import { consultarDNI, consultarRUC } from '../modules/identity/api/identityApi.js';
+import { createIdentityLookup, isLocalIdentity, recipientName } from '../modules/identity/identityLookup.js';
 import { useEmpresaFiscalQuery } from '../modules/billing/queries/useEmpresaFiscalQuery.js';
 import {
     useOpenCashSessionMutation,
@@ -605,6 +606,7 @@ const CajaGastos = () => {
     }, [urlTab]);
 
     const handleTabChange = (tab) => {
+        if (tab !== currentTab) resetRecipientLookup(true);
         setCurrentTab(tab);
         setSearchParams({ tab }, { replace: true });
     };
@@ -630,18 +632,21 @@ const CajaGastos = () => {
     const [ticketRazonSocial, setTicketRazonSocial] = useState('');
     const [fiscalLookup, setFiscalLookup] = useState(null);
     const [fiscalLookupAttempt, setFiscalLookupAttempt] = useState(0);
+    const [boletaLookup, setBoletaLookup] = useState(null);
+    const identityLookup = useMemo(createIdentityLookup, []);
     const fiscalRuc = ticketDocIdentidad.trim();
+    const primaryRecipientOrderId = selectedOrdersForPayment[0]?.id;
     const currentFiscalLookup = fiscalLookup?.ruc === fiscalRuc ? fiscalLookup : null;
     const fiscalRecipient = currentFiscalLookup?.data;
 
     useEffect(() => {
-        if (ticketComprobanteTipo !== 'factura' || !/^\d{11}$/.test(fiscalRuc)) return;
-        const controller = new AbortController();
+        if (currentTab !== 'registro' || ticketComprobanteTipo !== 'factura' || !/^\d{11}$/.test(fiscalRuc)) return;
+        const signal = identityLookup.start();
         setFiscalLookup({ ruc: fiscalRuc, loading: true });
-        consultarRUC({ ruc: fiscalRuc, headers: getHeaders(), verify: true, signal: controller.signal })
+        consultarRUC({ ruc: fiscalRuc, headers: getHeaders(), verify: true, signal })
             .then((data) => {
-                if (controller.signal.aborted) return;
-                if (data.source === 'local' || String(data.documentNumber).trim() !== fiscalRuc || !data.razonSocial?.trim()) {
+                if (signal.aborted) return;
+                if (isLocalIdentity(data) || String(data.documentNumber).trim() !== fiscalRuc || !data.razonSocial?.trim()) {
                     setFiscalLookup({ ruc: fiscalRuc, error: 'La consulta fiscal no confirmó los datos de este RUC.' });
                 } else if (!data.isActiveHabido) {
                     setFiscalLookup({ ruc: fiscalRuc, error: `RUC ${data.estado || 'sin estado'} / ${data.condicion || 'sin condición'}.` });
@@ -650,16 +655,70 @@ const CajaGastos = () => {
                 }
             })
             .catch((error) => {
-                if (controller.signal.aborted) return;
+                if (signal.aborted) return;
                 const message = error.code === 'DOCUMENT_NOT_FOUND'
                     ? 'El RUC no figura en la consulta fiscal.'
                     : 'La consulta fiscal no está disponible. Intenta nuevamente.';
                 setFiscalLookup({ ruc: fiscalRuc, error: message });
             });
-        return () => controller.abort();
-    }, [ticketComprobanteTipo, fiscalRuc, getHeaders, fiscalLookupAttempt]);
+        return identityLookup.cancel;
+    }, [currentTab, ticketComprobanteTipo, fiscalRuc, primaryRecipientOrderId, getHeaders, fiscalLookupAttempt, identityLookup]);
+    useEffect(() => {
+        if (currentTab !== 'registro') resetRecipientLookup(true);
+        return identityLookup.cancel;
+    }, [currentTab, identityLookup]);
     const [ticketDocManuallyEdited, setTicketDocManuallyEdited] = useState(false);
     const [ticketRazonSocialManuallyEdited, setTicketRazonSocialManuallyEdited] = useState(false);
+
+    const resetRecipientLookup = (clearAutofill = false) => {
+        identityLookup.cancel();
+        if (clearAutofill && boletaLookup?.resolved) setTicketRazonSocial('');
+        setFiscalLookup(null);
+        setBoletaLookup(null);
+    };
+
+    const changeTicketDocument = (value) => {
+        const document = value.replace(/\D/g, '').slice(0, 11);
+        if (document === ticketDocIdentidad) return;
+        resetRecipientLookup();
+        setTicketDocIdentidad(document);
+        setTicketDocManuallyEdited(true);
+        setTicketRazonSocial('');
+        setTicketRazonSocialManuallyEdited(false);
+    };
+
+    const lookupBoletaRecipient = async () => {
+        const document = ticketDocIdentidad.trim();
+        if (!/^(?:\d{8}|\d{11})$/.test(document)) {
+            setBoletaLookup({ message: 'Ingresa un DNI de 8 dígitos o un RUC de 11 dígitos.' });
+            return;
+        }
+        const isDni = document.length === 8;
+        const signal = identityLookup.start();
+        setBoletaLookup({ loading: true, message: 'Consultando documento…' });
+        try {
+            const headers = getHeaders();
+            const data = isDni
+                ? await consultarDNI({ dni: document, headers, signal })
+                : await consultarRUC({ ruc: document, headers, signal });
+            if (signal.aborted) return;
+            const name = recipientName(isDni ? '1' : '6', data);
+            if (String(data.documentNumber).trim() !== document || !name) {
+                setBoletaLookup({ message: 'La consulta no confirmó los datos del documento ingresado.' });
+                return;
+            }
+            setTicketRazonSocial(name);
+            setTicketRazonSocialManuallyEdited(true);
+            setBoletaLookup({ resolved: true, message: isLocalIdentity(data)
+                ? 'Datos del registro local, no verificados por el proveedor.'
+                : 'Datos encontrados en la consulta de identidad.' });
+        } catch (error) {
+            if (signal.aborted) return;
+            setBoletaLookup({ message: error.code === 'DOCUMENT_NOT_FOUND'
+                ? 'No se encontró el documento. Puedes completar el nombre manualmente.'
+                : 'La consulta de identidad no está disponible. Intenta nuevamente.' });
+        }
+    };
 
     // Modal de Impresión de Ticket de Cobro
     const [cobroExitosoTicket, setCobroExitosoTicket] = useState(null);
@@ -774,7 +833,7 @@ const CajaGastos = () => {
         } else if (comprobanteTipo === 'boleta') {
             if (!ticketDocManuallyEdited || force) {
                 // Si el doctor/clínica tiene DNI o RUC 10 de persona natural
-                setTicketDocIdentidad(clientDni || (clientRuc && clientRuc.length === 8 ? clientRuc : ''));
+                setTicketDocIdentidad(clientDni || (/^10\d{9}$/.test(clientRuc) ? clientRuc : ''));
             }
             if (!ticketRazonSocialManuallyEdited || force) {
                 setTicketRazonSocial(clientName);
@@ -791,6 +850,8 @@ const CajaGastos = () => {
     };
 
     const handleTicketComprobanteChange = (newTipo) => {
+        if (newTipo === ticketComprobanteTipo) return;
+        resetRecipientLookup();
         setTicketComprobanteTipo(newTipo);
         setTicketDocManuallyEdited(false);
         setTicketRazonSocialManuallyEdited(false);
@@ -805,6 +866,13 @@ const CajaGastos = () => {
 
     const toggleOrderSelection = (ped) => {
         setCustomTotalCobrar(null);
+        if (!primaryRecipientOrderId || primaryRecipientOrderId === ped.id) {
+            resetRecipientLookup();
+            setTicketDocManuallyEdited(false);
+            setTicketRazonSocialManuallyEdited(false);
+            setTicketDocIdentidad('');
+            setTicketRazonSocial('');
+        }
         setSelectedOrdersForPayment(prev => {
             const exists = prev.some(p => p.id === ped.id);
             if (exists) {
@@ -1928,6 +1996,9 @@ const CajaGastos = () => {
                 toast.error('Verifica el RUC antes de emitir la factura.');
                 return;
             }
+        } else if (ticketComprobanteTipo === 'boleta' && fiscalRuc && !/^(?:\d{8}|\d{11})$/.test(fiscalRuc)) {
+            toast.error('Para boleta, el documento debe estar vacío o ser un DNI de 8 dígitos o un RUC de 11 dígitos.');
+            return;
         }
         const verifiedName = ticketComprobanteTipo === 'factura' ? fiscalRecipient.razonSocial : ticketRazonSocial?.trim();
 
@@ -2180,6 +2251,7 @@ const CajaGastos = () => {
             );
 
             setSelectedOrdersForPayment([]);
+            resetRecipientLookup();
             setOrderPaymentConfigs({});
             setCustomTotalCobrar(null);
             setShowGlobalDiscount(false);
@@ -2571,14 +2643,7 @@ const CajaGastos = () => {
                                                         placeholder="20XXXXXXXXX"
                                                         maxLength={11}
                                                         value={ticketDocIdentidad}
-                                                        onChange={(e) => {
-                                                            const ruc = e.target.value.replace(/\D/g, '');
-                                                            if (ruc === ticketDocIdentidad) return;
-                                                            setFiscalLookup(null);
-                                                            setTicketRazonSocial('');
-                                                            setTicketDocIdentidad(ruc);
-                                                            setTicketDocManuallyEdited(true);
-                                                        }}
+                                                        onChange={(e) => changeTicketDocument(e.target.value)}
                                                     />
                                                 </div>
                                                 <div className="form-group" style={{ marginBottom: 0 }}>
@@ -2611,31 +2676,46 @@ const CajaGastos = () => {
                                         {ticketComprobanteTipo === 'boleta' && (
                                             <div className="expense-simple-fields" style={{ display: 'grid', gridTemplateColumns: '125px 1fr', gap: '8px' }}>
                                                 <div className="form-group" style={{ marginBottom: 0 }}>
-                                                    <label className="form-label" style={{ fontSize: '0.75rem' }}>DNI / RUC Dr.</label>
+                                                    <label htmlFor="cash-boleta-document" className="form-label" style={{ fontSize: '0.75rem' }}>DNI / RUC</label>
                                                     <input
+                                                        id="cash-boleta-document"
                                                         type="text"
+                                                        inputMode="numeric"
+                                                        aria-describedby="cash-boleta-lookup-status"
                                                         className="form-input form-input-sm"
                                                         placeholder="8 u 11 dígitos"
-                                                        maxLength={15}
+                                                        maxLength={11}
                                                         value={ticketDocIdentidad}
-                                                        onChange={(e) => {
-                                                            setTicketDocIdentidad(e.target.value);
-                                                            setTicketDocManuallyEdited(true);
+                                                        onChange={(e) => changeTicketDocument(e.target.value)}
+                                                        onKeyDown={(e) => {
+                                                            if (e.key !== 'Enter') return;
+                                                            e.preventDefault();
+                                                            void lookupBoletaRecipient();
                                                         }}
                                                     />
                                                 </div>
                                                 <div className="form-group" style={{ marginBottom: 0 }}>
-                                                    <label className="form-label" style={{ fontSize: '0.75rem' }}>Cliente (Dr. / Clínica)</label>
+                                                    <label htmlFor="cash-boleta-name" className="form-label" style={{ fontSize: '0.75rem' }}>Cliente (Dr. / Clínica)</label>
                                                     <input
+                                                        id="cash-boleta-name"
                                                         type="text"
                                                         className="form-input form-input-sm"
                                                         placeholder="Nombre del Doctor o Consultorio"
                                                         value={ticketRazonSocial}
                                                         onChange={(e) => {
+                                                            resetRecipientLookup();
                                                             setTicketRazonSocial(e.target.value);
                                                             setTicketRazonSocialManuallyEdited(true);
                                                         }}
                                                     />
+                                                </div>
+                                                <div style={{ gridColumn: '1 / -1' }}>
+                                                    <button type="button" className="btn btn-ghost btn-xs"
+                                                        onClick={lookupBoletaRecipient} disabled={boletaLookup?.loading || !ticketDocIdentidad}>
+                                                        Consultar DNI / RUC
+                                                    </button>
+                                                    {' '}
+                                                    <small id="cash-boleta-lookup-status" role="status">{boletaLookup?.message}</small>
                                                 </div>
                                             </div>
                                         )}
@@ -2715,6 +2795,7 @@ const CajaGastos = () => {
                                                     className="btn btn-ghost btn-xs"
                                                     onClick={() => {
                                                         setSelectedOrdersForPayment([]);
+                                                        resetRecipientLookup();
                                                         setOrderPaymentConfigs({});
                                                         setShowGlobalDiscount(false);
                                                         setGlobalDiscount('');

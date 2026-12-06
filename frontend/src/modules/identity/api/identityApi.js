@@ -56,8 +56,8 @@ const flattenDniPreview = (data) => {
 /**
  * Consulta DNI en RENIEC vía proxy backend.
  */
-export const consultarDNI = async ({ dni, headers }) => {
-    const res = await fetch(`${API_URL}/consultas/dni/${dni}`, { headers });
+export const consultarDNI = async ({ dni, headers, signal }) => {
+    const res = await fetch(`${API_URL}/consultas/dni/${encodeURIComponent(dni)}`, { headers, signal });
     if (!res.ok) await throwFromResponse(res, 'Error consultando DNI');
     return flattenDniPreview(await res.json());
 };
