@@ -1,4 +1,4 @@
-import { isApisperuMock, requireProductionIssuer } from './fiscalInvoicePolicy.js';
+import { requireProductionIssuer } from './fiscalInvoicePolicy.js';
 
 const APISPERU_BASE = process.env.APISPERU_BASE_URL || 'https://facturacion.apisperu.com/api/v1';
 
@@ -6,8 +6,6 @@ const apiHeaders = (token) => ({
     Authorization: `Bearer ${token}`,
     'Content-Type': 'application/json'
 });
-
-const isLegacyPhase2DemoMode = ({ token } = {}) => isApisperuMock() || !token || token === 'TU_TOKEN_AQUI';
 
 const parseJsonSafely = async (response) => {
     try {
@@ -48,6 +46,11 @@ const callApisperu = async ({ token, method, path, body }) => {
     return data;
 };
 
+const callPhase2Apisperu = async ({ token, entorno = process.env.ENTORNO, ...request }) => callApisperu({
+    ...request,
+    token: requireProductionIssuer({ token, entorno })
+});
+
 export const makeApisperuAdapter = () => ({
     assertInvoiceConfiguration: requireProductionIssuer,
     sendInvoice: async ({ token, payload, entorno }) => {
@@ -76,26 +79,24 @@ export const makeApisperuAdapter = () => ({
             path: `/invoice/status?${params.toString()}`
         });
     },
-    sendCreditNote: ({ token, payload }) => isLegacyPhase2DemoMode()
-        ? { hash: 'DEMO-NOTE-HASH', sunatResponse: { success: true, cdrResponse: { accepted: true, code: '0', description: 'Aceptado (DEMO)' } } }
-        : callApisperu({ token, method: 'POST', path: '/note/send', body: payload }),
-    sendVoided: ({ token, payload }) => isLegacyPhase2DemoMode()
-        ? { hash: 'DEMO-VOIDED-HASH', sunatResponse: { success: true, ticket: `DEMO-VOIDED-${Date.now()}` } }
-        : callApisperu({ token, method: 'POST', path: '/voided/send', body: payload }),
-    getVoidedStatus: ({ token, ticket, ruc }) => isLegacyPhase2DemoMode()
-        ? { success: true, cdrResponse: { accepted: true, code: '0', description: 'Baja aceptada (DEMO)' } }
-        : callApisperu({
+    sendCreditNote: ({ token, entorno, payload }) => callPhase2Apisperu({
+        token, entorno, method: 'POST', path: '/note/send', body: payload
+    }),
+    sendVoided: ({ token, entorno, payload }) => callPhase2Apisperu({
+        token, entorno, method: 'POST', path: '/voided/send', body: payload
+    }),
+    getVoidedStatus: ({ token, entorno, ticket, ruc }) => callPhase2Apisperu({
         token,
+        entorno,
         method: 'GET',
         path: `/voided/status?ticket=${encodeURIComponent(ticket)}&ruc=${encodeURIComponent(ruc)}`
     }),
-    sendSummary: ({ token, payload }) => isLegacyPhase2DemoMode()
-        ? { hash: 'DEMO-SUMMARY-HASH', sunatResponse: { success: true, ticket: `DEMO-SUMMARY-${Date.now()}` } }
-        : callApisperu({ token, method: 'POST', path: '/summary/send', body: payload }),
-    getSummaryStatus: ({ token, ticket, ruc }) => isLegacyPhase2DemoMode()
-        ? { success: true, cdrResponse: { accepted: true, code: '0', description: 'Resumen aceptado (DEMO)' } }
-        : callApisperu({
+    sendSummary: ({ token, entorno, payload }) => callPhase2Apisperu({
+        token, entorno, method: 'POST', path: '/summary/send', body: payload
+    }),
+    getSummaryStatus: ({ token, entorno, ticket, ruc }) => callPhase2Apisperu({
         token,
+        entorno,
         method: 'GET',
         path: `/summary/status?ticket=${encodeURIComponent(ticket)}&ruc=${encodeURIComponent(ruc)}`
     })

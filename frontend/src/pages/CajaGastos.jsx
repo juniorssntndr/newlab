@@ -18,7 +18,8 @@ import { useDeleteFinanceMovementMutation } from '../modules/finance/mutations/u
 import { useRegisterPaymentMutation } from '../modules/finance/mutations/useRegisterPaymentMutation.js';
 import { useRegisterConsolidatedPaymentMutation } from '../modules/finance/mutations/useRegisterConsolidatedPaymentMutation.js';
 import { useCreateInvoiceMutation } from '../modules/billing/mutations/useCreateInvoiceMutation.js';
-import { downloadFiscalArchive, findFiscalComprobante, syncInvoice } from '../modules/billing/api/billingApi.js';
+import { downloadFiscalArchive, findFiscalComprobante, previewInvoice, syncInvoice } from '../modules/billing/api/billingApi.js';
+import BillingConfirmModal from '../components/billing/BillingConfirmModal.jsx';
 import { fiscalIssueDate } from '../modules/billing/fiscalPrint.js';
 import { consultarDNI, consultarRUC } from '../modules/identity/api/identityApi.js';
 import { createIdentityLookup, isLocalIdentity, recipientName } from '../modules/identity/identityLookup.js';
@@ -1078,6 +1079,10 @@ const CajaGastos = () => {
     const registerConsolidatedPaymentMutation = useRegisterConsolidatedPaymentMutation();
     const createInvoiceMutation = useCreateInvoiceMutation();
     const [isSubmittingCobro, setIsSubmittingCobro] = useState(false);
+    const [fiscalReview, setFiscalReview] = useState(null);
+    const cobroBusy = useRef(false);
+    const fiscalRequest = useRef(null);
+    const attemptedFiscalPayments = useRef(new Set());
 
     const pendingOrdersQuery = useFinanceAccountsQuery({
         filters: { search: pedidoSearch },
@@ -1197,7 +1202,7 @@ const CajaGastos = () => {
     }, [categoriasByGroup]);
     const defaultCategory = categoryOptions[0]?.value || 'materiales';
 
-    const [createForm, setCreateForm] = useState(() => createDefaultForm(defaultCategory, { tipo: 'ingreso' }));
+    const [createForm, setCreateForm] = useState(() => createDefaultForm(defaultCategory, { tipo: 'ingreso', tipo_fondo: 'banco' }));
     const [editForm, setEditForm] = useState(() => createDefaultForm(defaultCategory));
     const [gastoReceiptUploading, setGastoReceiptUploading] = useState(false);
     const [editReceiptUploading, setEditReceiptUploading] = useState(false);
@@ -1206,8 +1211,16 @@ const CajaGastos = () => {
         setCreateForm((prev) => ({ ...prev, sustento_archivo_url: url }));
     }, []);
     const [gastoForm, setGastoForm] = useState(() =>
-        createDefaultForm(defaultCategory, { tipo: 'egreso', tipo_fondo: 'caja' })
+        createDefaultForm(defaultCategory, { tipo: 'egreso', tipo_fondo: 'banco' })
     );
+
+    useEffect(() => {
+        const resetPaymentMethod = (form) => form.tipo_fondo === 'banco'
+            ? form
+            : { ...form, tipo_fondo: 'banco' };
+        if (currentTab === 'registro') setCreateForm(resetPaymentMethod);
+        if (currentTab === 'gastos') setGastoForm(resetPaymentMethod);
+    }, [currentTab]);
 
     const movimientos = movimientosQuery.data || [];
     const todayDateStr = localDateInputValue();
@@ -1477,7 +1490,7 @@ const CajaGastos = () => {
     const resetCreateForm = () => {
         setCreateForm((prev) => createDefaultForm(defaultCategory, {
             tipo: prev.tipo || 'egreso',
-            tipo_fondo: prev.tipo_fondo,
+            tipo_fondo: 'banco',
             fecha_movimiento: prev.fecha_movimiento || localDateInputValue(),
         }));
     };
@@ -1968,15 +1981,17 @@ const CajaGastos = () => {
         setTicketModalOpen(true);
     };
 
-    const handleRegisterOrderPayment = async (e) => {
+    const handleRegisterOrderPayment = async (e, review = null) => {
         if (e && e.preventDefault) e.preventDefault();
-        if (incomeReceiptUploading) return;
+        if (incomeReceiptUploading || cobroBusy.current || (fiscalReview && !review)) return;
         if (!activeSession) {
+            if (review) setFiscalReview(null);
             toast.error('Debes abrir la caja antes de registrar cobros o movimientos.');
             setAperturaModalOpen(true);
             return;
         }
         if (isCajaTrasnochada) {
+            if (review) setFiscalReview(null);
             toast.error('Tienes una caja abierta del día anterior sin cerrar. Realiza el arqueo y ciérrala antes de registrar cobros de hoy.');
             setArqueoRealEfectivo(String(Math.max(0, Number(resumenEnVivo.saldo_teorico_efectivo || 0))));
             setCierreModalOpen(true);
@@ -2009,8 +2024,10 @@ const CajaGastos = () => {
             return;
         }
 
+        cobroBusy.current = true;
         setIsSubmittingCobro(true);
-        const toastId = toast.loading(`Registrando cobro de ${count} pedido(s)...`);
+        let toastId;
+        let fiscalPaymentAttempted = false;
 
         try {
             // Descuento y abono en cascada (sin decimales rotos)
@@ -2055,7 +2072,8 @@ const CajaGastos = () => {
 
             // Información del Comprobante único
             const tipoCompCode = ticketComprobanteTipo === 'factura' ? '01' : (ticketComprobanteTipo === 'boleta' ? '03' : '00');
-            let comprobanteInfo = {
+            if (review && tipoCompCode === '00') throw new Error('Los datos cambiaron. Revisa el comprobante nuevamente.');
+            const comprobanteInfo = {
                 tipo: ticketComprobanteTipo,
                 tipo_comprobante: tipoCompCode,
                 serie: ticketComprobanteTipo === 'factura' ? 'F001' : (ticketComprobanteTipo === 'boleta' ? 'B001' : 'NV01'),
@@ -2067,75 +2085,57 @@ const CajaGastos = () => {
             };
 
             // Emisión de UN SOLO comprobante electrónico si es Factura o Boleta
-            if (ticketComprobanteTipo === 'factura' || ticketComprobanteTipo === 'boleta') {
+            if (tipoCompCode !== '00') {
                 const primaryOrder = selectedOrdersForPayment[0];
-                try {
-                    const gravadaTotal = Math.round((totalCobrar / 1.18) * 100) / 100;
-                    const igvTotal = Math.round((totalCobrar - gravadaTotal) * 100) / 100;
-
-                    const invoicePayload = {
-                        tipoComprobante: tipoCompCode,
-                        orderIds: orderPayments.filter((item) => item.monto > 0).map((item) => item.orderId),
-                        billingData: {
-                            client: {
-                                tipoDoc: ticketComprobanteTipo === 'factura' ? '6' : ((ticketDocIdentidad || '').length === 11 ? '6' : '1'),
-                                numDoc: ticketDocIdentidad?.trim() || primaryOrder.clinica_dni || primaryOrder.clinica_ruc || '',
-                                rznSocial: verifiedName || primaryOrder.clinica_razon_social || primaryOrder.clinica_nombre || 'Cliente'
-                            },
-                            mtoOperGravadas: gravadaTotal,
-                            mtoIGV: igvTotal,
-                            mtoImpVenta: totalCobrar,
-                            details: orderPayments
-                                .filter(item => item.monto > 0)
-                                .map(item => {
-                                    const qty = Math.max(1, parseInt(item.cantidad || 1, 10));
-                                    const montoItem = parseFloat(item.monto || 0);
-                                    const itemGravada = Math.round((montoItem / 1.18) * 100) / 100;
-                                    const itemValorUnitario = qty > 0 ? Math.round((itemGravada / qty) * 1000000) / 1000000 : itemGravada;
-                                    return {
-                                        codProducto: 'SRV001',
-                                        description: item.producto || 'Servicio técnico dental',
-                                        descripcion: item.producto || 'Servicio técnico dental',
-                                        qty,
-                                        cantidad: qty,
-                                        mtoValorUnitario: itemValorUnitario,
-                                        mtoPrecioUnitario: qty > 0 ? Math.round((montoItem / qty) * 100) / 100 : montoItem,
-                                        unitPrice: {
-                                            amount: itemValorUnitario,
-                                            currency: 'PEN'
-                                        }
-                                    };
-                                })
-                        }
-                    };
-
-                    const invoiceRes = await createInvoiceMutation.mutateAsync({
-                        orderId: primaryOrder.id,
-                        payload: invoicePayload
-                    });
-
-                    if (invoiceRes) {
-                        const serie = invoiceRes.serie || (tipoCompCode === '01' ? 'F001' : 'B001');
-                        const correlativo = invoiceRes.correlativo;
-                        const numeroComp = invoiceRes.numero || (correlativo ? `${serie}-${String(correlativo).padStart(8, '0')}` : null);
-                        comprobanteInfo.serie = serie;
-                        comprobanteInfo.numero = numeroComp;
-                        comprobanteInfo.comprobanteId = invoiceRes.id || invoiceRes.invoiceId || null;
-                        comprobanteInfo.pdfUrl = invoiceRes.pdf_url || invoiceRes.pdfUrl || null;
-                    }
-                } catch (invoiceErr) {
-                    if (invoiceErr.payload?.code === 'FISCAL_RUC_VERIFICATION_FAILED') {
-                        setFiscalLookup({ ruc: fiscalRuc, error: invoiceErr.message });
-                        throw invoiceErr;
-                    }
-                    console.warn('[CajaGastos] Error emitiendo comprobante SUNAT consolidado:', invoiceErr);
-                    toast.error(`Comprobante SUNAT: ${invoiceErr?.message || 'Error en emisión'}. Se registrará el cobro en caja.`);
+                if (orderPayments.some(({ monto, descuento }) => monto <= 0 || descuento > 0)) {
+                    throw new Error('Este cobro no coincide con el importe fiscal de todos los pedidos. Revisa los abonos y descuentos antes de emitir.');
                 }
+                const payload = {
+                    tipoComprobante: tipoCompCode,
+                    orderIds: orderPayments.map(({ orderId }) => orderId),
+                    billingData: {
+                        client: {
+                            tipoDoc: tipoCompCode === '01' || fiscalRuc.length === 11 ? '6' : '1',
+                            numDoc: fiscalRuc || primaryOrder.clinica_dni || primaryOrder.clinica_ruc || '',
+                            rznSocial: verifiedName || primaryOrder.clinica_razon_social || primaryOrder.clinica_nombre || 'Cliente'
+                        },
+                        mtoImpVenta: totalCobrar
+                    }
+                };
+                const inputKey = JSON.stringify([payload, orderPayments, createForm, activeSession.id, localDateInputValue()]);
+                if (!review) {
+                    const preview = await previewInvoice({ orderId: primaryOrder.id, payload, headers: getHeaders() });
+                    if (!preview?.revision) throw new Error('No se pudo verificar el detalle fiscal.');
+                    setFiscalReview({ preview, inputKey, collectedToday: totalCobrar });
+                    return;
+                }
+                if (review.inputKey !== inputKey) throw new Error('Los datos cambiaron. Revisa el comprobante nuevamente.');
+                const previewRevision = review.preview.revision;
+                if (fiscalRequest.current?.revision !== previewRevision) {
+                    fiscalRequest.current = { revision: previewRevision, key: crypto.randomUUID() };
+                }
+                toastId = toast.loading('Emitiendo comprobante electrónico...');
+                const invoice = await createInvoiceMutation.mutateAsync({
+                    orderId: primaryOrder.id,
+                    payload: { ...payload, previewRevision, idempotencyKey: fiscalRequest.current.key }
+                });
+                if (!invoice?.aceptacion_fiscal_confirmada || !invoice.id || !invoice.serie || !invoice.correlativo) {
+                    throw new Error('La emisión no está confirmada. Revisa el folio en Facturación SUNAT antes de volver a intentar. No se registró el cobro.');
+                }
+                const id = String(invoice.id);
+                if (invoice.pago_id || attemptedFiscalPayments.current.has(id)) {
+                    throw new Error('Verifica en Caja si este comprobante ya tiene un cobro antes de volver a intentar.');
+                }
+                comprobanteInfo.serie = invoice.serie;
+                comprobanteInfo.numero = `${invoice.serie}-${String(invoice.correlativo).padStart(8, '0')}`;
+                comprobanteInfo.comprobanteId = invoice.id;
+                comprobanteInfo.pdfUrl = invoice.pdf_url || null;
+                comprobanteInfo.docIdentidad = review.preview.receptorDoc;
+                comprobanteInfo.razonSocial = review.preview.receptorName;
+                attemptedFiscalPayments.current.add(id);
+                fiscalPaymentAttempted = true;
             }
-
-            if (!comprobanteInfo.comprobanteId) {
-                comprobanteInfo = { ...comprobanteInfo, tipo: 'nota', tipo_comprobante: '00', serie: 'NV01', numero: null, pdfUrl: null };
-            }
+            toastId = toast.loading(`Registrando cobro de ${count} pedido(s)...`, { id: toastId });
 
             const metodoPago = createForm.tipo_fondo === 'caja'
                 ? 'efectivo'
@@ -2262,10 +2262,15 @@ const CajaGastos = () => {
             setTicketDocManuallyEdited(false);
             setTicketRazonSocialManuallyEdited(false);
             setPedidoSearch('');
-            setCreateForm(createDefaultForm(defaultCategory, { tipo: 'ingreso', tipo_fondo: createForm.tipo_fondo }));
+            setCreateForm(createDefaultForm(defaultCategory, { tipo: 'ingreso', tipo_fondo: 'banco' }));
         } catch (err) {
-            toast.error(err.message || 'Error al registrar el cobro de pedidos.', { id: toastId });
+            if (err.payload?.code === 'FISCAL_RUC_VERIFICATION_FAILED') setFiscalLookup({ ruc: fiscalRuc, error: err.message });
+            toast.error(fiscalPaymentAttempted
+                ? 'El comprobante fue emitido. Verifica en Caja si el cobro quedó registrado antes de repetirlo.'
+                : err.message || 'Error al registrar el cobro de pedidos.', { id: toastId });
         } finally {
+            if (review) setFiscalReview(null);
+            cobroBusy.current = false;
             setIsSubmittingCobro(false);
         }
     };
@@ -2294,7 +2299,7 @@ const CajaGastos = () => {
         try {
             await createMovementMutation.mutateAsync(buildPayload(gastoForm));
             toast.success('Gasto registrado con éxito.');
-            setGastoForm(createDefaultForm(defaultCategory, { tipo: 'egreso', tipo_fondo: gastoForm.tipo_fondo }));
+            setGastoForm(createDefaultForm(defaultCategory, { tipo: 'egreso', tipo_fondo: 'banco' }));
         } catch (error) {
             toast.error(error.message || 'Error al registrar el gasto.');
         }
@@ -3001,7 +3006,7 @@ const CajaGastos = () => {
                                         {(isSubmittingCobro || registerConsolidatedPaymentMutation.isPending || createInvoiceMutation.isPending || registerPaymentMutation.isPending)
                                             ? 'Procesando cobro...'
                                             : (selectedOrdersForPayment.length > 0
-                                                ? `Confirmar Cobro (${selectedOrdersForPayment.length} ${selectedOrdersForPayment.length === 1 ? 'pedido' : 'pedidos'} · ${formatCurrency(totalSelectedOrdersAmount)})`
+                                                ? `${ticketComprobanteTipo === 'nota' ? 'Confirmar Cobro' : 'Revisar comprobante'} (${selectedOrdersForPayment.length} ${selectedOrdersForPayment.length === 1 ? 'pedido' : 'pedidos'} · ${formatCurrency(totalSelectedOrdersAmount)})`
                                                 : 'Confirmar Cobro (S/. 0.00)')}
                                     </button>
                                 </div>
@@ -6327,6 +6332,14 @@ const CajaGastos = () => {
                 document.body
             )}
 
+            <BillingConfirmModal
+                {...fiscalReview?.preview}
+                open={Boolean(fiscalReview)}
+                confirming={isSubmittingCobro}
+                collectedToday={fiscalReview?.collectedToday}
+                onClose={() => setFiscalReview(null)}
+                onConfirm={() => handleRegisterOrderPayment(null, fiscalReview)}
+            />
             <ComprobantePrintModal
                 open={Boolean(activeComprobantePrintId)}
                 onClose={() => setActiveComprobantePrintId(null)}

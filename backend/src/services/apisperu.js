@@ -216,7 +216,8 @@ export async function emitirComprobanteSunat(pool, pedidoId, tipoComprobante, bi
         billingRepository,
         billingProviderAcl: makeApisperuBillingAcl({ billingRepository })
     });
-    const result = await billingService.createInvoice(snapshot, { tipoComprobante, orderIds, idempotencyKey: options.idempotencyKey });
+    const result = await billingService.createInvoice(snapshot, { ...options, tipoComprobante, orderIds });
+    if (options.previewOnly) return result;
     const persisted = await pool.query('SELECT * FROM nl_comprobantes WHERE id = $1', [result.invoiceId]);
     return persisted.rows[0];
 }

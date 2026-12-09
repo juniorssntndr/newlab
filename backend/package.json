@@ -21,7 +21,7 @@
         "test:saldos": "node --test src/modules/finance/saldosFavor.test.js",
         "test:roles": "node --test src/modules/identity/rolesMatrix.test.js",
         "test:billing-acl": "node --test src/modules/billing/__tests__/acl.contract.test.js",
-        "test:billing-phase2": "node --test src/modules/billing/__tests__/phase2.service.test.js",
+        "test:billing-phase2": "node --test src/modules/billing/__tests__/phase2.service.test.js src/modules/billing/__tests__/apisperuPhase2Adapter.test.js",
         "test:billing-integrity": "node --test src/modules/pricing/pricingCanonical.test.js src/modules/billing/__tests__/billingPreflightValidator.test.js src/modules/billing/__tests__/billingIdempotency.test.js src/modules/orders/application/services/orderServicePricing.test.js",
         "test:billing-acl:coverage": "node scripts/check-billing-acl-coverage.mjs",
         "test:order-payment-invoice-e2e": "node --test src/routes/__tests__/order-payment-invoice-http.e2e.test.js",

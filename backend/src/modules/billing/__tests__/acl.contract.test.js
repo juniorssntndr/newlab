@@ -14,6 +14,11 @@ import {
     statusProviderResponseFixture
 } from './fixtures/billingAclFixtures.js';
 
+const acceptedReceipt = {
+    success: true,
+    cdrResponse: { id: 'F001-123', code: '0', accepted: true }
+};
+
 test('maps domain draft to APISPERU payload contract', () => {
     const payload = mapDraftToApisperuPayload({
         draft: draftFixture,
@@ -43,19 +48,20 @@ test('issues with the Lima calendar date when UTC has already advanced', () => {
     assert.equal(result.fechaEmision, '2026-03-20T00:00:00-05:00');
 });
 
-test('maps provider issue/status responses to billing domain contract', () => {
+test('preserves issue/status metadata without treating code-only responses as accepted', () => {
     const issueResult = mapIssueResponseToBillingResult({ providerResponse: issueProviderResponseFixture });
     const statusResult = mapStatusResponseToBillingResult({ providerResponse: statusProviderResponseFixture });
 
-    assert.equal(issueResult.invoiceStatus, 'SENT');
+    assert.equal(issueResult.invoiceStatus, 'GENERATED');
     assert.equal(issueResult.sunatTicket, 'TICKET-123');
     assert.equal(issueResult.pdfUrl, 'https://cdn.example.com/invoice.pdf');
-    assert.equal(statusResult.invoiceStatus, 'SENT');
+    assert.equal(statusResult.invoiceStatus, 'GENERATED');
     assert.equal(statusResult.xmlUrl, 'https://cdn.example.com/invoice.xml');
 });
 
 test('maps the documented APISPERU invoice response including hash and CDR', () => {
     const result = mapIssueResponseToBillingResult({
+        reference: { serie: 'F001', correlativo: 123 },
         providerResponse: {
             xml: 'PHhtbD48L3htbD4=',
             hash: 'CPE-HASH-123',
@@ -65,6 +71,7 @@ test('maps the documented APISPERU invoice response including hash and CDR', () 
                 cdrResponse: {
                     id: 'F001-123',
                     code: 0,
+                    accepted: true,
                     description: 'La Factura numero F001-123 ha sido aceptada'
                 }
             }
@@ -104,7 +111,7 @@ test('requires a CDR before reporting fiscal acceptance', () => {
     assert.equal(issue({ success: true, cdrResponse: { id: 'DEMO-123', code: 0 } }).invoiceStatus, 'GENERATED');
     assert.equal(issue({ success: false, error: { code: 'HTTP' } }).invoiceStatus, 'GENERATED');
     assert.equal(sync({ estadoCpe: 'aceptado' }).invoiceStatus, 'GENERATED');
-    assert.equal(sync({ success: true, cdrResponse: { code: 0 } }).invoiceStatus, 'SENT');
+    assert.equal(sync({ success: true, cdrResponse: { code: 0 } }).invoiceStatus, 'GENERATED');
     assert.equal(mapStatusResponseToBillingResult({
         providerResponse: { success: true, cdrResponse: { id: 'F001-45', code: 0 } },
         reference: { serie: 'F001', correlativo: 46 }
@@ -142,11 +149,11 @@ test('ACL issues invoice via receptor en draft (sin re-fetch de snapshot)', asyn
     const apisperuAdapter = {
         sendInvoice: async (input) => {
             calls.push({ type: 'send', input });
-            return issueProviderResponseFixture;
+            return { sunatResponse: acceptedReceipt };
         },
         getInvoiceStatus: async (input) => {
             calls.push({ type: 'status', input });
-            return statusProviderResponseFixture;
+            return acceptedReceipt;
         },
         sendCreditNote: async () => ({}),
         sendVoided: async () => ({}),
@@ -183,7 +190,7 @@ test('ACL issues invoice sin receptor en draft (usa getOrderSnapshot como fallba
     };
 
     const apisperuAdapter = {
-        sendInvoice: async () => issueProviderResponseFixture,
+        sendInvoice: async () => ({ sunatResponse: acceptedReceipt }),
         getInvoiceStatus: async () => statusProviderResponseFixture,
         sendCreditNote: async () => ({}),
         sendVoided: async () => ({}),

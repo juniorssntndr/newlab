@@ -37,6 +37,12 @@ export const createInvoice = ({ orderId, payload, headers }) => apiClient(`/fact
     body: payload
 });
 
+export const previewInvoice = ({ orderId, payload, headers }) => apiClient(`/facturacion/${orderId}/previsualizar`, {
+    method: 'POST',
+    headers,
+    body: payload
+});
+
 export const annulInvoice = ({ invoiceId, payload, headers }) => apiClient(`/facturacion/${invoiceId}/anular`, {
     method: 'POST',
     headers,

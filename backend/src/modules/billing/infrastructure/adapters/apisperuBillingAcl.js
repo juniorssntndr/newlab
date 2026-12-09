@@ -28,13 +28,13 @@ export const makeApisperuBillingAcl = ({
     ensureMethod(apisperuAdapter, 'sendSummary', 'apisperuAdapter');
     ensureMethod(apisperuAdapter, 'getSummaryStatus', 'apisperuAdapter');
 
-    return {
+    const acl = {
         validateInvoiceConfiguration: async () => {
             if (apisperuAdapter.assertInvoiceConfiguration) {
                 apisperuAdapter.assertInvoiceConfiguration(await billingRepository.getIssuerConfig());
             }
         },
-        issueComprobante: async (draft, opts = {}) => {
+        prepareInvoice: async (draft, opts = {}) => {
             const useReceptorFromDraft = Boolean(draft.receptor?.documento);
 
             const [snapshotFetched, issuer] = await Promise.all([
@@ -79,6 +79,11 @@ export const makeApisperuBillingAcl = ({
 
             // Preflight validation & reconciliation before dispatching to APISPERU
             const payload = validateAndReconcileApisperuPayload(rawPayload);
+            return { issuer, payload };
+        },
+        issueComprobante: async (draft, opts = {}) => {
+            const { issuer, payload: preparedPayload } = opts.prepared ?? await acl.prepareInvoice(draft, opts);
+            const payload = { ...preparedPayload, correlativo: draft.correlativo };
             if (opts.claimDispatch && !await opts.claimDispatch()) return { dispatchSkipped: true };
 
             const providerResponse = await apisperuAdapter.sendInvoice({
@@ -137,4 +142,5 @@ export const makeApisperuBillingAcl = ({
             return apisperuAdapter.getSummaryStatus({ token: issuer.token, ticket, ruc: issuer.ruc });
         }
     };
+    return acl;
 };

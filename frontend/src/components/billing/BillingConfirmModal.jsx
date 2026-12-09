@@ -14,7 +14,6 @@ const fmt = (n) => `S/. ${(parseFloat(n) || 0).toFixed(2)}`;
  *   tipoComprobante  '01' | '03'
  *   receptorName  string
  *   receptorDoc   string
- *   entorno       string  (e.g. 'beta', 'producción')
  *   base          number  (base gravada sin IGV)
  *   igv           number
  *   total         number
@@ -27,7 +26,9 @@ const BillingConfirmModal = ({
     tipoComprobante = '03',
     receptorName = '',
     receptorDoc = '',
-    entorno = 'beta',
+    receptorAddress,
+    lines,
+    collectedToday,
     base,
     igv,
     total,
@@ -42,6 +43,7 @@ const BillingConfirmModal = ({
             open={open}
             onClose={confirming ? undefined : onClose}
             title="Confirmar emisión"
+            size={lines ? 'lg' : undefined}
             footer={
                 <>
                     <button
@@ -50,7 +52,7 @@ const BillingConfirmModal = ({
                         onClick={onClose}
                         disabled={confirming}
                     >
-                        Cancelar
+                        Volver a editar
                     </button>
                     <button
                         type="button"
@@ -90,20 +92,6 @@ const BillingConfirmModal = ({
                 }}>
                     <i className="bi bi-receipt" aria-hidden="true" style={{ color: accentColor, fontSize: '1.25rem' }} />
                     <span style={{ fontWeight: 700, fontSize: '1rem' }}>{tipoLabel}</span>
-                    {entorno && (
-                        <span style={{
-                            marginLeft: 'auto',
-                            background: '#fef3c7',
-                            color: '#92400e',
-                            border: '1px solid #fde68a',
-                            borderRadius: '999px',
-                            padding: '0.2rem 0.6rem',
-                            fontSize: '0.75rem',
-                            fontWeight: 600,
-                        }}>
-                            {entorno}
-                        </span>
-                    )}
                 </div>
 
                 {/* Datos del receptor */}
@@ -118,7 +106,26 @@ const BillingConfirmModal = ({
                             <span style={{ fontFamily: 'var(--font-mono, monospace)', fontWeight: 600 }}>{receptorDoc}</span>
                         </div>
                     )}
+                    {receptorAddress && <div>{receptorAddress}</div>}
                 </div>
+
+                {lines && (
+                    <table className="data-table" aria-label="Detalle fiscal">
+                        <thead>
+                            <tr><th scope="col">Producto</th><th scope="col">Cant.</th><th scope="col">P. unit.</th><th scope="col">Importe</th></tr>
+                        </thead>
+                        <tbody>
+                            {lines.map((line, index) => (
+                                <tr key={index}>
+                                    <td style={{ overflowWrap: 'anywhere' }}>{line.description}</td>
+                                    <td>{line.quantity}</td>
+                                    <td>S/. {Number(line.unitPrice).toLocaleString('en', { useGrouping: false, minimumFractionDigits: 2, maximumFractionDigits: 6 })}</td>
+                                    <td>{fmt(line.total)}</td>
+                                </tr>
+                            ))}
+                        </tbody>
+                    </table>
+                )}
 
                 {/* Totales */}
                 <div style={{
@@ -138,9 +145,14 @@ const BillingConfirmModal = ({
                         <span>{fmt(igv)}</span>
                     </div>
                     <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '1.1rem', fontWeight: 800, marginTop: '0.25rem' }}>
-                        <span>Total</span>
+                        <span>Total fiscal</span>
                         <span style={{ color: accentColor }}>{fmt(total)}</span>
                     </div>
+                    {collectedToday != null && (
+                        <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                            <span>Cobro de hoy</span><span>{fmt(collectedToday)}</span>
+                        </div>
+                    )}
                 </div>
 
                 {/* Aviso */}

@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto';
 import { billingResultSchema, comprobanteDraftSchema, InvoiceStatus, pedidoBillingSnapshotSchema } from '@newlab/contracts';
 import { splitTotalIntoTax } from '../../../pricing/pricingCanonical.js';
+import { BillingPreflightValidationError } from '../../domain/billingPreflightValidator.js';
 
 const roundMoney = (value) => Math.round((Number(value) + Number.EPSILON) * 100) / 100;
 
@@ -114,6 +116,23 @@ export class BillingServiceError extends Error {
     }
 }
 
+const reviewPayload = ({ payload, issuer }, orderIds) => ({
+    revision: createHash('sha256').update(JSON.stringify([orderIds.map(Number), issuer.entorno, payload])).digest('hex'),
+    tipoComprobante: payload.tipoDoc,
+    receptorName: payload.client.rznSocial,
+    receptorDoc: payload.client.numDoc,
+    receptorAddress: payload.client.address?.direccion,
+    base: payload.mtoOperGravadas,
+    igv: payload.mtoIGV,
+    total: payload.mtoImpVenta,
+    lines: payload.details.map((line) => ({
+        description: line.descripcion,
+        quantity: line.cantidad,
+        unitPrice: line.mtoPrecioUnitario,
+        total: roundMoney(line.mtoValorVenta + line.igv)
+    }))
+});
+
 export const makeBillingService = ({ billingRepository, billingProviderAcl, now = () => new Date() }) => {
     ensureMethod(billingRepository, 'getOrderSnapshot', 'billingRepository');
     ensureMethod(billingRepository, 'resolveInvoiceSeries', 'billingRepository');
@@ -174,6 +193,22 @@ export const makeBillingService = ({ billingRepository, billingProviderAcl, now 
             );
 
             const providerHandlesDraftPersistence = Boolean(billingProviderAcl?.handlesDraftPersistence);
+            let prepared;
+            if (options.previewOnly || options.previewRevision != null) {
+                try {
+                    prepared = await billingProviderAcl.prepareInvoice(draft, { seriesResolution });
+                } catch (error) {
+                    if (error instanceof BillingPreflightValidationError) {
+                        throw new BillingServiceError('BILLING_PREVIEW_INVALID', error.message, 422);
+                    }
+                    throw new BillingServiceError('BILLING_PREVIEW_UNAVAILABLE', 'No se pudo preparar la revisión fiscal.', 503);
+                }
+                const preview = reviewPayload(prepared, options.orderIds ?? [draft.orderId]);
+                if (options.previewOnly) return preview;
+                if (options.previewRevision !== preview.revision) {
+                    throw new BillingServiceError('BILLING_PREVIEW_STALE', 'Los datos fiscales cambiaron. Revisa el comprobante nuevamente.', 409);
+                }
+            }
             await billingProviderAcl.validateInvoiceConfiguration?.();
             let persistedInvoiceId;
             let draftForIssue = draft;
@@ -224,7 +259,7 @@ export const makeBillingService = ({ billingRepository, billingProviderAcl, now 
                 }
                 : undefined;
             try {
-                providerResultRaw = await billingProviderAcl.issueComprobante(draftForIssue, { seriesResolution, claimDispatch });
+                providerResultRaw = await billingProviderAcl.issueComprobante(draftForIssue, { seriesResolution, claimDispatch, prepared });
             } catch (error) {
                 if (dispatchClaimed && typeof billingRepository.markInvoiceFailure === 'function') {
                     await billingRepository.markInvoiceFailure(persistedInvoiceId, error);

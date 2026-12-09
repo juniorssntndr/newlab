@@ -1177,7 +1177,6 @@ const DetalleFinanza = () => {
                 tipoComprobante={emitirConfirm.tipoComprobante}
                 receptorName={finanza?.clinica_nombre || finanza?.paciente_nombre || ''}
                 receptorDoc=""
-                entorno="beta APISPERU"
                 base={parseFloat(finanza?.total || 0) / 1.18}
                 igv={parseFloat(finanza?.total || 0) - parseFloat(finanza?.total || 0) / 1.18}
                 total={parseFloat(finanza?.total || 0)}

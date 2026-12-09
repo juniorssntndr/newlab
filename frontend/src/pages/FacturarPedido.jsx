@@ -5,7 +5,8 @@ import { toast } from 'react-hot-toast';
 import { useAuth } from '../state/AuthContext.jsx';
 import { fetchOrderDetail } from '../modules/orders/api/ordersApi.js';
 import { useCreateInvoiceMutation } from '../modules/billing/mutations/useCreateInvoiceMutation.js';
-import { consultarDNI, consultarRUC, guardarIdentidadLocal } from '../modules/identity/api/identityApi.js';
+import { previewInvoice } from '../modules/billing/api/billingApi.js';
+import { consultarDNI, consultarRUC } from '../modules/identity/api/identityApi.js';
 import { createIdentityLookup, isLocalIdentity, recipientName } from '../modules/identity/identityLookup.js';
 import BillingConfirmModal from '../components/billing/BillingConfirmModal.jsx';
 import BillingResultModal from '../components/billing/BillingResultModal.jsx';
@@ -68,7 +69,9 @@ export default function FacturarPedido() {
     const [identityNotInReniec, setIdentityNotInReniec] = useState(false);
 
     // Modales de billing
-    const [confirmModalOpen, setConfirmModalOpen] = useState(false);
+    const [fiscalReview, setFiscalReview] = useState(null);
+    const [reviewing, setReviewing] = useState(false);
+    const billingBusy = useRef(false);
     const [resultModal, setResultModal] = useState({ open: false, status: 'aceptado', data: {} });
 
     // Form State
@@ -317,31 +320,28 @@ export default function FacturarPedido() {
         }
     };
 
-    const persistIdentidadLocalSiAplica = async () => {
-        if (!identityNotInReniec || tipoComprobante === '01') return;
-        const numDoc = cliente.numDoc.replace(/\D/g, '');
-        const rznSocial = cliente.rznSocial.trim();
-        if (!numDoc || !rznSocial) return;
-        try {
-            await guardarIdentidadLocal({
-                headers: getHeaders(),
-                payload: {
-                    tipoDoc: cliente.tipoDoc || (numDoc.length === 11 ? '6' : '1'),
-                    numDoc,
-                    rznSocial,
-                    direccion: cliente.direccion || null,
-                    ubigeo: cliente.ubigeo || null,
-                    notInReniec: true,
-                    source: 'manual',
+    const invoiceInput = () => ({
+        orderId: orderIds[0],
+        payload: {
+            tipoComprobante,
+            orderIds: orderIds.map(Number),
+            billingData: {
+                client: {
+                    tipoDoc: cliente.tipoDoc,
+                    numDoc: cliente.numDoc.replace(/\D/g, ''),
+                    rznSocial: cliente.rznSocial,
+                    notInReniec: identityNotInReniec,
+                    address: { direccion: cliente.direccion, ubigeo: cliente.ubigeo }
                 },
-            });
-        } catch (err) {
-            console.warn('No se pudo guardar identidad local:', err.message);
+                details: productosFacturacion,
+                mtoImpVenta: totales.total
+            }
         }
-    };
+    });
 
     const handleSubmit = async (e) => {
         e?.preventDefault();
+        if (billingBusy.current) return;
         const documento = cliente.numDoc.replace(/\D/g, '');
 
         // Validación básica
@@ -376,47 +376,38 @@ export default function FacturarPedido() {
             return;
         }
 
-        await persistIdentidadLocalSiAplica();
-        // Abrir modal de confirmación (reemplaza window.confirm)
-        setConfirmModalOpen(true);
+        billingBusy.current = true;
+        setReviewing(true);
+        try {
+            const input = invoiceInput();
+            const preview = await previewInvoice({ ...input, headers: getHeaders() });
+            if (!preview?.revision) throw new Error('No se pudo verificar el detalle fiscal.');
+            setFiscalReview({ preview, input });
+        } catch (error) {
+            toast.error(error.message || 'No se pudo preparar el comprobante.');
+        } finally {
+            billingBusy.current = false;
+            setReviewing(false);
+        }
     };
 
     const handleConfirmEmit = async () => {
-        const documento = cliente.numDoc.replace(/\D/g, '');
-        const esReceptorRuc = cliente.tipoDoc === '6' || documento.length === 11;
-        const primaryOrderId = orderIds[0];
+        if (!fiscalReview || billingBusy.current) return;
+        if (JSON.stringify(invoiceInput()) !== JSON.stringify(fiscalReview.input)) {
+            setFiscalReview(null);
+            toast.error('Los datos cambiaron. Revisa el comprobante nuevamente.');
+            return;
+        }
+        billingBusy.current = true;
         try {
             idempotencyKeyRef.current ||= crypto.randomUUID();
-            const payload = {
-                tipoComprobante,
-                orderIds: orderIds.map(Number),
-                idempotencyKey: idempotencyKeyRef.current,
-                billingData: {
-                    client: {
-                        tipoDoc: cliente.tipoDoc,
-                        numDoc: documento,
-                        rznSocial: cliente.rznSocial,
-                        notInReniec: identityNotInReniec,
-                        ...(esReceptorRuc ? {
-                            direccion: cliente.direccion,
-                            ubigeo: cliente.ubigeo,
-                            address: {
-                                direccion: cliente.direccion,
-                                ubigeo: cliente.ubigeo,
-                                provincia: 'AREQUIPA', departamento: 'AREQUIPA', distrito: 'MARIANO MELGAR'
-                            }
-                        } : {})
-                    },
-                    details: productosFacturacion,
-                    mtoOperGravadas: totales.gravada,
-                    mtoIGV: totales.igv,
-                    mtoImpVenta: totales.total
-                }
-            };
+            const { orderId, payload } = fiscalReview.input;
+            const result = await createInvoiceMutation.mutateAsync({
+                orderId,
+                payload: { ...payload, idempotencyKey: idempotencyKeyRef.current, previewRevision: fiscalReview.preview.revision }
+            });
 
-            const result = await createInvoiceMutation.mutateAsync({ orderId: primaryOrderId, payload });
-
-            setConfirmModalOpen(false);
+            setFiscalReview(null);
             const accepted = result?.aceptacion_fiscal_confirmada === true;
             if (accepted) {
                 idempotencyKeyRef.current = null;
@@ -442,7 +433,11 @@ export default function FacturarPedido() {
             });
         } catch (err) {
             console.error(err);
-            setConfirmModalOpen(false);
+            setFiscalReview(null);
+            if (err.payload?.code === 'BILLING_PREVIEW_STALE') {
+                toast.error(err.message);
+                return;
+            }
             const is422 = err.status === 422;
             const isNetworkOrServer = !err.status || err.status >= 500;
             const status = is422 ? 'rechazado' : isNetworkOrServer ? 'no_confirmado' : 'rechazado';
@@ -458,13 +453,15 @@ export default function FacturarPedido() {
                     requestId: err.payload?.requestId || err.payload?.request_id,
                 },
             });
+        } finally {
+            billingBusy.current = false;
         }
     };
 
     const handleRetryEmit = () => {
         setResultModal({ open: false, status: 'aceptado', data: {} });
         // La clave de idempotencia se conserva para reintentar
-        handleConfirmEmit();
+        void handleSubmit();
     };
 
     const handleResultClose = () => {
@@ -513,16 +510,10 @@ export default function FacturarPedido() {
     return (
         <div className="facturacion-page animate-fade-in">
             <BillingConfirmModal
-                open={confirmModalOpen}
-                onClose={() => setConfirmModalOpen(false)}
+                {...fiscalReview?.preview}
+                open={Boolean(fiscalReview)}
+                onClose={() => setFiscalReview(null)}
                 onConfirm={handleConfirmEmit}
-                tipoComprobante={tipoComprobante}
-                receptorName={cliente.rznSocial}
-                receptorDoc={cliente.numDoc.replace(/\D/g, '')}
-                entorno="beta APISPERU"
-                base={totales.gravada}
-                igv={totales.igv}
-                total={totales.total}
                 confirming={createInvoiceMutation.isPending}
             />
             <BillingResultModal
@@ -701,7 +692,6 @@ export default function FacturarPedido() {
                                     placeholder="Nombre completo o razón social..."
                                     value={cliente.rznSocial}
                                     onChange={e => changeRecipientField('rznSocial', e.target.value)}
-                                    onBlur={() => { void persistIdentidadLocalSiAplica(); }}
                                     required
                                 />
                                 {identityNotInReniec && (
@@ -923,7 +913,7 @@ export default function FacturarPedido() {
                         type="button"
                         className="btn btn-secondary"
                         onClick={() => navigate('/caja-gastos?tab=facturacion')}
-                        disabled={createInvoiceMutation.isPending}
+                        disabled={reviewing || createInvoiceMutation.isPending}
                         style={{ padding: '0.65rem 1.25rem', fontSize: '0.85rem', fontWeight: 600 }}
                     >
                         <i className="bi bi-x-circle" style={{ marginRight: '6px' }}></i>
@@ -935,7 +925,7 @@ export default function FacturarPedido() {
                         onClick={handleSubmit}
                         className="btn btn-primary"
                         style={{ padding: '0.75rem 1.75rem', fontSize: '0.95rem', fontWeight: 700, display: 'inline-flex', gap: '0.6rem', alignItems: 'center' }}
-                        disabled={createInvoiceMutation.isPending}
+                        disabled={reviewing || createInvoiceMutation.isPending}
                     >
                         {createInvoiceMutation.isPending ? (
                             <>
@@ -945,7 +935,7 @@ export default function FacturarPedido() {
                         ) : (
                             <>
                                 <i className="bi bi-send-check-fill"></i>
-                                <span>Emitir {tipoComprobante === '01' ? 'Factura Electrónica (F001)' : 'Boleta de Venta (B001)'}</span>
+                                <span>{reviewing ? 'Preparando comprobante...' : `Revisar ${tipoComprobante === '01' ? 'factura electrónica' : 'boleta de venta'}`}</span>
                             </>
                         )}
                     </button>

@@ -7,18 +7,24 @@ const base64OrUndefined = (value) => typeof value === 'string' && /^[A-Za-z0-9+/
 const mapInvoiceResponse = ({ providerResponse, reference }) => {
     const receipt = providerResponse?.sunatResponse ?? providerResponse ?? {};
     const cdr = receipt.cdrResponse ?? {};
-    const cdrCode = String(cdr.code ?? cdr.responseCode ?? '').trim();
+    const rawCdrCode = cdr.code ?? cdr.responseCode;
+    const cdrCode = String(rawCdrCode ?? '').trim();
     const cdrDescription = cdr.description ?? cdr.responseDescription;
     const match = /(?:^|-)([FB][A-Z0-9]{3})-(\d{1,8})$/i.exec(cdr.id ?? '');
     const matchesReference = !reference || !match ||
         (match[1].toUpperCase() === reference.serie && Number(match[2]) === Number(reference.correlativo));
+    const hasExactCdrReference = reference && match && cdr.id === `${match[1]}-${match[2]}`
+        && matchesReference;
     const demo = /^DEMO-/i.test(cdr.id ?? '')
         || [providerResponse?.links?.xml, providerResponse?.links?.pdf, providerResponse?.links?.cdr]
             .some((url) => /\/demo\/|demo\.apisperu/i.test(url ?? ''));
     let invoiceStatus = InvoiceStatus.GENERATED;
     if (!demo && matchesReference && /^\d+$/.test(cdrCode)) {
         if (cdrCode !== '0') invoiceStatus = InvoiceStatus.REJECTED;
-        if (cdrCode === '0' && receipt.success !== false) invoiceStatus = InvoiceStatus.SENT;
+        if (cdrCode === '0' && ['string', 'number'].includes(typeof rawCdrCode) && hasExactCdrReference
+            && receipt.success === true && receipt.error == null && cdr.accepted === true) {
+            invoiceStatus = InvoiceStatus.SENT;
+        }
     }
 
     return {

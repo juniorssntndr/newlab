@@ -13,7 +13,7 @@ import {
 } from '../infrastructure/identity/identityLocalStore.js';
 import { writeAuditEvent } from '../services/audit.js';
 import { apisperuIdentityAdapter } from '../infrastructure/identity/apisperuIdentityAdapter.js';
-import { buildInvoiceSnapshot } from '../modules/billing/application/services/billingService.js';
+import { BillingServiceError, buildInvoiceSnapshot } from '../modules/billing/application/services/billingService.js';
 import { makeBillingPgRepository } from '../modules/billing/infrastructure/repositories/billingPgRepository.js';
 import { FiscalRucError, verifyFiscalRuc } from '../modules/identity/fiscalRucVerification.js';
 
@@ -109,7 +109,7 @@ router.post('/sol/registrar', async (req, res, next) => {
 });
 
 // ─── POST /:pedidoId/emitir ───────────────────────────────────────────────────
-router.post('/:pedidoId/emitir', async (req, res, next) => {
+const handleFiscalSubmission = (previewOnly) => async (req, res, next) => {
     try {
         if (!requireTecnico(req, res)) return;
         let { tipoComprobante, billingData } = req.body;
@@ -123,6 +123,30 @@ router.post('/:pedidoId/emitir', async (req, res, next) => {
             return res.status(400).json({ error: 'Los pedidos del comprobante no son válidos.' });
         }
         const orderIdsToCheck = [...new Set([primaryOrderId, ...requestedOrderIds.map(Number)])];
+        const { previewRevision } = req.body;
+        let { idempotencyKey } = req.body;
+        if (!previewOnly && previewRevision != null) {
+            if (!/^[a-f0-9]{64}$/.test(previewRevision) || !/^[a-f0-9-]{36}$/i.test(idempotencyKey)) {
+                return res.status(400).json({ code: 'BILLING_PREVIEW_INVALID', error: 'Vuelve a revisar el comprobante antes de emitir.' });
+            }
+            idempotencyKey = `${idempotencyKey}:${previewRevision}`;
+            // A lost response must not turn an already dispatched invoice into a fresh submission.
+            const { rows: [existing] } = await pool.query(
+                `SELECT c.* FROM nl_comprobantes c
+                 WHERE c.idempotency_key = $1 AND c.pedido_id = $2 AND c.tipo_comprobante = $3
+                   AND c.sent_at IS NOT NULL
+                   AND ARRAY(SELECT cp.pedido_id FROM nl_comprobante_pedidos cp
+                             WHERE cp.comprobante_id = c.id ORDER BY cp.pedido_id) = $4::integer[]`,
+                [idempotencyKey, primaryOrderId, tipoComprobante, [...orderIdsToCheck].sort((a, b) => a - b)]
+            );
+            if (existing?.estado_sunat === 'rechazado') {
+                return res.status(422).json({ error: existing.cdr_description || 'SUNAT rechazó el comprobante.', invoiceId: existing.id });
+            }
+            if (existing) {
+                const accepted = hasFiscalAcceptance(existing);
+                return res.status(accepted ? 200 : 202).json({ ...existing, aceptacion_fiscal_confirmada: accepted });
+            }
+        }
 
         let verifiedRecipient;
         if (tipoComprobante === '01') {
@@ -148,8 +172,9 @@ router.post('/:pedidoId/emitir', async (req, res, next) => {
         let comprobante;
         if (isLegacyBillingMode(req)) {
             comprobante = await facturacionDeps.emitirComprobanteSunat(pool, req.params.pedidoId, tipoComprobante, billingData, verifiedRecipient, {
-                orderIds: orderIdsToCheck, idempotencyKey: req.body?.idempotencyKey
+                orderIds: orderIdsToCheck, idempotencyKey, previewOnly, previewRevision
             });
+            if (previewOnly) return res.json(comprobante);
         } else {
             const billingModule = getBillingModule(req);
             if (!billingModule?.billingController || !billingModule?.billingRepository) {
@@ -168,6 +193,11 @@ router.post('/:pedidoId/emitir', async (req, res, next) => {
                 snapshot.customerName = verifiedRecipient.rznSocial;
                 snapshot.customerAddress = verifiedRecipient.address;
             }
+            if (previewOnly) {
+                return res.json(await billingModule.billingService.createInvoice(snapshot, {
+                    tipoComprobante, orderIds: orderIdsToCheck, previewOnly
+                }));
+            }
 
             const result = await billingModule.billingController.createInvoice.execute(
                 {
@@ -179,7 +209,8 @@ router.post('/:pedidoId/emitir', async (req, res, next) => {
                     body: {
                         snapshot,
                         tipoComprobante,
-                        idempotencyKey: req.body?.idempotencyKey,
+                        idempotencyKey,
+                        previewRevision,
                         orderIds: orderIdsToCheck
                     }
                 }
@@ -256,10 +287,15 @@ router.post('/:pedidoId/emitir', async (req, res, next) => {
             aceptacion_fiscal_confirmada: hasFiscalAcceptance(comprobante)
         });
     } catch (err) {
+        if (err instanceof BillingServiceError) {
+            return res.status(err.status).json({ error: err.message, code: err.code });
+        }
         console.error('[facturacion] emitir error:', err.message);
         next(err);
     }
-});
+};
+router.post('/:pedidoId/emitir', handleFiscalSubmission(false));
+router.post('/:pedidoId/previsualizar', handleFiscalSubmission(true));
 
 // ─── POST /:comprobanteId/anular ──────────────────────────────────────────────
 router.post('/:comprobanteId/anular', async (req, res, next) => {

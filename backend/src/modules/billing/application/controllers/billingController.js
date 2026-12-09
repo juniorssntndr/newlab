@@ -91,7 +91,8 @@ export const makeBillingController = ({ billingService }) => ({
         return billingService.createInvoice(snapshot, {
             tipoComprobante: input?.body?.tipoComprobante,
             idempotencyKey: input?.body?.idempotencyKey,
-            orderIds: input?.body?.orderIds
+            orderIds: input?.body?.orderIds,
+            previewRevision: input?.body?.previewRevision
         });
     }, 201),
     syncInvoiceStatus: makeAnalyticalSignature(async (_ctx, input) => {
