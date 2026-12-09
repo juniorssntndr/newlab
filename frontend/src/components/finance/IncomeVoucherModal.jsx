@@ -4,15 +4,17 @@ import Modal from '../Modal.jsx';
 import ReceiptAttachmentField from './ReceiptAttachmentField.jsx';
 import { useUpdateIncomeVoucherMutation } from '../../modules/finance/mutations/useUpdateIncomeVoucherMutation.js';
 import { resolveImageUrl } from '../../utils/resolveImageUrl.js';
+import { getCashAttachmentUrls } from '../../modules/finance/cashReceiptAttachments.js';
 
 export default function IncomeVoucherModal({ movement, onClose }) {
     const formId = useId();
-    const originalUrl = movement.voucher_archivo_url || '';
-    const [voucherUrl, setVoucherUrl] = useState(originalUrl);
+    const originalUrls = getCashAttachmentUrls({ ...movement, tipo: 'ingreso' });
+    const [voucherUrls, setVoucherUrls] = useState(originalUrls);
     const [uploading, setUploading] = useState(false);
     const mutation = useUpdateIncomeVoucherMutation();
     const saving = mutation.isPending;
-    const canSave = !uploading && !saving && voucherUrl !== originalUrl;
+    const hasChanges = voucherUrls.length !== originalUrls.length || voucherUrls.some((url, index) => url !== originalUrls[index]);
+    const canSave = !uploading && !saving && hasChanges;
 
     const handleSubmit = async (event) => {
         event.preventDefault();
@@ -23,10 +25,11 @@ export default function IncomeVoucherModal({ movement, onClose }) {
                 movementId: movement.id,
                 payload: {
                     origen: movement.origen,
-                    voucher_archivo_url: voucherUrl || null
+                    voucher_archivo_url: voucherUrls[0] || null,
+                    attachment_urls: voucherUrls
                 }
             });
-            toast.success(voucherUrl ? 'Voucher guardado' : 'Voucher retirado');
+            toast.success(voucherUrls.length ? 'Adjuntos guardados' : 'Adjuntos retirados');
             onClose();
         } catch (error) {
             toast.error(error.message || 'No se pudo guardar el voucher');
@@ -37,7 +40,7 @@ export default function IncomeVoucherModal({ movement, onClose }) {
         <Modal
             open
             onClose={() => { if (!saving) onClose(); }}
-            title={originalUrl ? 'Editar voucher del ingreso' : 'Adjuntar voucher al ingreso'}
+            title={originalUrls.length ? 'Editar adjuntos del ingreso' : 'Adjuntar voucher al ingreso'}
             subtitle={[movement.beneficiario, movement.sustento_numero || movement.pedido_codigo].filter(Boolean).join(' · ')}
             icon="bi-camera"
             size="sm"
@@ -52,10 +55,9 @@ export default function IncomeVoucherModal({ movement, onClose }) {
         >
             <form id={formId} onSubmit={handleSubmit}>
                 <ReceiptAttachmentField
-                    value={voucherUrl}
+                    value={voucherUrls}
                     label="Voucher o foto del ingreso"
-                    helpText="Adjunta una imagen o un PDF del voucher."
-                    onChange={setVoucherUrl}
+                    onChange={setVoucherUrls}
                     onView={(url) => window.open(resolveImageUrl(url), '_blank', 'noopener,noreferrer')}
                     onUploadingChange={setUploading}
                     disabled={saving}

@@ -1,3 +1,5 @@
+import { cashAttachmentUrlsSchema } from '../../../../validation/schemas.js';
+
 const COSTOS_DIRECTOS = ['materiales'];
 const GASTOS_OPERATIVOS = [
     'logistica',
@@ -164,7 +166,8 @@ export const makeFinanceService = ({ financeRepository }) => ({
         const income = await financeRepository.updateIncomeVoucher({
             movementId: id,
             origin: body.origen,
-            voucherUrl: body.voucher_archivo_url
+            voucherUrl: body.attachment_urls ? body.attachment_urls[0] || null : body.voucher_archivo_url,
+            ...(body.attachment_urls ? { attachmentUrls: body.attachment_urls } : {})
         });
         if (!income) return { ok: false, status: 404, error: 'Ingreso no encontrado' };
 
@@ -381,6 +384,11 @@ export const makeFinanceService = ({ financeRepository }) => ({
             return { ok: false, status: 403, error: 'No autorizado' };
         }
 
+        const attachments = cashAttachmentUrlsSchema.optional().safeParse(body?.attachment_urls);
+        if (!attachments.success) {
+            return { ok: false, status: 400, error: 'Los adjuntos deben ser imágenes o PDF cargados en Caja (máximo 10).' };
+        }
+
         const totalCobrado = parseFloat(body?.totalCobrado || 0);
         const orderPayments = Array.isArray(body?.orderPayments) ? body.orderPayments : [];
 
@@ -396,6 +404,7 @@ export const makeFinanceService = ({ financeRepository }) => ({
             actorUserId: user.id,
             consolidatedInput: {
                 ...body,
+                attachment_urls: attachments.data,
                 totalCobrado
             }
         });

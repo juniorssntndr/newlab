@@ -7,7 +7,7 @@ import FormDatePicker from '../components/FormDatePicker.jsx';
 import CustomSelect from '../components/CustomSelect.jsx';
 import { useAuth } from '../state/AuthContext.jsx';
 import { useFinanceCatalogsQuery } from '../modules/finance/queries/useFinanceCatalogsQuery.js';
-import { useFinanceExpenseCategoryQuery, useFinanceMovementsQuery } from '../modules/finance/queries/useFinanceMovementsQuery.js';
+import { useFinanceExpenseCategoryQuery, useFinanceMovementsQuery, useFinanceMovementsRangeQuery } from '../modules/finance/queries/useFinanceMovementsQuery.js';
 import { useFacturacionListQuery } from '../modules/finance/queries/useFacturacionListQuery.js';
 import { useActiveCashSessionQuery } from '../modules/finance/queries/useActiveCashSessionQuery.js';
 import { useCashSessionsQuery } from '../modules/finance/queries/useCashSessionsQuery.js';
@@ -37,6 +37,8 @@ import CajaCierrePrintSheet from '../components/billing/CajaCierrePrintSheet.jsx
 import ReceiptAttachmentField from '../components/finance/ReceiptAttachmentField.jsx';
 import ReceiptPreviewModal from '../components/finance/ReceiptPreviewModal.jsx';
 import IncomeVoucherModal from '../components/finance/IncomeVoucherModal.jsx';
+import { getCashAttachmentUrls } from '../modules/finance/cashReceiptAttachments.js';
+import { getPreviousCashMonth } from '../modules/finance/previousCashMonth.js';
 import { downloadFinancialHtmlReport } from '../utils/financialHtmlReportGenerator.js';
 import { CATEGORIA_GASTO_LABELS, formatCategoriaGasto } from '../constants/financeCategories.js';
 import '../styles/caja-gastos.css';
@@ -81,7 +83,7 @@ const createDefaultForm = (defaultCategory = 'materiales', overrides = {}) => ({
     sustento_serie: '',
     sustento_numero: '',
     sustento_fecha_emision: localDateInputValue(),
-    sustento_archivo_url: '',
+    attachment_urls: [],
     sustento_nota: '',
     sustento_observacion: '',
     ...overrides,
@@ -220,7 +222,7 @@ const GASTO_SIN_SUSTENTO_OPCIONES = [
 ];
 
 const IncomeVoucherActions = ({ movement, onEdit, onView }) => {
-    const voucherUrl = movement.voucher_archivo_url;
+    const voucherUrl = getCashAttachmentUrls({ ...movement, tipo: 'ingreso' })[0];
     return (
         <div className="expenses-action-row">
             {voucherUrl && (
@@ -242,8 +244,8 @@ const IncomeVoucherActions = ({ movement, onEdit, onView }) => {
 };
 
 const MovementFormFields = ({ form, setForm, categoryOptions, defaultCategory, mode = 'create', hideTipoToggle = false, hideFondoToggle = false, onViewReceipt, onReceiptUploadingChange, saving = false }) => {
-    const setReceiptUrl = useCallback((url) => {
-        setForm((prev) => ({ ...prev, sustento_archivo_url: url }));
+    const setReceiptUrls = useCallback((update) => {
+        setForm((prev) => ({ ...prev, attachment_urls: update(prev.attachment_urls) }));
     }, [setForm]);
     const isIngreso = form.tipo === 'ingreso';
     const amountInputId = `${mode}-movement-amount`;
@@ -457,8 +459,8 @@ const MovementFormFields = ({ form, setForm, categoryOptions, defaultCategory, m
                         {/* Adjuntar Comprobante de Sustento */}
                         <div style={{ marginTop: '10px' }}>
                             <ReceiptAttachmentField
-                                value={form.sustento_archivo_url}
-                                onChange={setReceiptUrl}
+                                value={form.attachment_urls}
+                                onChange={setReceiptUrls}
                                 onView={onViewReceipt}
                                 pasteFromForm
                                 disabled={saving}
@@ -542,10 +544,9 @@ const MovementFormFields = ({ form, setForm, categoryOptions, defaultCategory, m
                 {isIngreso && (
                     <div className="form-group expense-form-grid-span">
                         <ReceiptAttachmentField
-                            value={form.sustento_archivo_url}
-                            onChange={setReceiptUrl}
+                            value={form.attachment_urls}
+                            onChange={setReceiptUrls}
                             label="Voucher / Comprobante de Pago (Opcional)"
-                            helpText="Adjunta la captura del Yape, transferencia o recibo firmado"
                             onView={onViewReceipt}
                             pasteFromForm
                             disabled={saving}
@@ -1207,8 +1208,8 @@ const CajaGastos = () => {
     const [gastoReceiptUploading, setGastoReceiptUploading] = useState(false);
     const [editReceiptUploading, setEditReceiptUploading] = useState(false);
     const [incomeReceiptUploading, setIncomeReceiptUploading] = useState(false);
-    const setIncomeReceiptUrl = useCallback((url) => {
-        setCreateForm((prev) => ({ ...prev, sustento_archivo_url: url }));
+    const setIncomeReceiptUrls = useCallback((update) => {
+        setCreateForm((prev) => ({ ...prev, attachment_urls: update(prev.attachment_urls) }));
     }, []);
     const [gastoForm, setGastoForm] = useState(() =>
         createDefaultForm(defaultCategory, { tipo: 'egreso', tipo_fondo: 'banco' })
@@ -1238,6 +1239,7 @@ const CajaGastos = () => {
             { value: 'semana', label: 'Esta Semana', icon: 'bi-calendar-week' },
             { value: 'desde15', label: 'Desde el 15', icon: 'bi-calendar-check' },
             { value: 'mes', label: 'Este Mes', icon: 'bi-calendar-month' },
+            { value: 'mesAnterior', label: 'Mes pasado', icon: 'bi-calendar-minus' },
             { value: 'rango', label: 'Personalizado...', icon: 'bi-calendar-range' }
         );
         return list;
@@ -1321,6 +1323,17 @@ const CajaGastos = () => {
             };
         }
 
+        if (activePeriodoScope === 'mesAnterior') {
+            const { from, to } = getPreviousCashMonth(now);
+            return {
+                from,
+                to,
+                label: 'Mes pasado',
+                sublabel: `${formatDateShort(from)} al ${formatDateShort(to)}`,
+                isTurno: false
+            };
+        }
+
         // 'rango'
         return {
             from: customFechaDesde || todayStr,
@@ -1331,8 +1344,16 @@ const CajaGastos = () => {
         };
     }, [activePeriodoScope, customFechaDesde, customFechaHasta, activeSession]);
 
+    const showPreviousMonth = activePeriodoScope === 'mesAnterior';
+    const previousMonthQuery = useFinanceMovementsRangeQuery({
+        from: periodDateRange.from,
+        to: periodDateRange.to,
+        search: movSearch,
+        enabled: currentTab === 'resumen' && showPreviousMonth
+    });
+    const periodMovementsSource = showPreviousMonth ? previousMonthQuery.data : movimientos;
     const periodMovimientos = useMemo(() => {
-        return movimientos.filter((m) => {
+        return (periodMovementsSource || []).filter((m) => {
             if (m.tipo === 'retiro_socio' || m.grupo_gasto === 'patrimonio_socio') return false;
 
             if (periodDateRange.isTurno && activeSession) {
@@ -1350,7 +1371,8 @@ const CajaGastos = () => {
             if (periodDateRange.to && movDate > periodDateRange.to) return false;
             return true;
         });
-    }, [movimientos, periodDateRange, activeSession]);
+    }, [periodMovementsSource, periodDateRange, activeSession]);
+    const periodUnavailable = showPreviousMonth && !previousMonthQuery.isSuccess;
 
     const periodKpis = useMemo(() => {
         const ingEfec = periodMovimientos
@@ -1523,7 +1545,7 @@ const CajaGastos = () => {
             sustento_fecha_emision: movement.sustento_fecha_emision
                 ? String(movement.sustento_fecha_emision).slice(0, 10)
                 : localDateInputValue(),
-            sustento_archivo_url: movement.sustento_archivo_url || '',
+            attachment_urls: getCashAttachmentUrls(movement),
             sustento_nota: movement.sustento_nota || '',
             sustento_observacion: movement.sustento_observacion || ''
         });
@@ -1552,7 +1574,7 @@ const CajaGastos = () => {
             sustento_serie: !isIngreso && form.sustento_tipo === 'fiscal' ? form.sustento_serie?.trim() || null : null,
             sustento_numero: !isIngreso && form.sustento_tipo === 'fiscal' ? form.sustento_numero?.trim() || null : null,
             sustento_fecha_emision: !isIngreso && form.sustento_tipo === 'fiscal' ? form.sustento_fecha_emision || null : null,
-            sustento_archivo_url: form.sustento_archivo_url?.trim() || null,
+            attachment_urls: form.attachment_urls,
             sustento_nota: form.sustento_nota?.trim() || null,
             sustento_observacion: !isIngreso && form.sustento_tipo === 'ninguno' ? form.sustento_observacion?.trim() || null : null
         };
@@ -2167,7 +2189,7 @@ const CajaGastos = () => {
                     referencia: createForm.sustento_nota?.trim() || null,
                     beneficiario: clientName,
                     descripcion: descripcionConsolidada,
-                    sustento_archivo_url: createForm.sustento_archivo_url?.trim() || null,
+                    attachment_urls: createForm.attachment_urls,
                     comprobante: comprobanteInfo
                 }
             });
@@ -2776,10 +2798,9 @@ const CajaGastos = () => {
                                         {/* Adjuntar Voucher o Comprobante de Cobro */}
                                         <div style={{ marginTop: '10px' }}>
                                             <ReceiptAttachmentField
-                                                value={createForm.sustento_archivo_url}
-                                                onChange={setIncomeReceiptUrl}
+                                                value={createForm.attachment_urls}
+                                                onChange={setIncomeReceiptUrls}
                                                 label="Voucher o Foto de Comprobante (Opcional)"
-                                                helpText="Adjunta captura de Yape, transferencia o recibo"
                                                 onView={(url) => openReceiptModal(url, { beneficiario: ticketRazonSocial || 'Cliente', monto: totalCobrar, tipo: 'ingreso' })}
                                                 pasteFromForm
                                                 disabled={isSubmittingCobro}
@@ -3859,6 +3880,7 @@ const CajaGastos = () => {
                                     type="button"
                                     className="btn btn-secondary btn-sm"
                                     onClick={handleCopyWhatsAppReport}
+                                    disabled={periodUnavailable}
                                     title="Copiar resumen del período al portapapeles para enviar a los socios"
                                     style={{ fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '0.8125rem' }}
                                 >
@@ -3868,6 +3890,7 @@ const CajaGastos = () => {
                                     type="button"
                                     className="btn btn-secondary btn-sm"
                                     onClick={handleDownloadHtmlReport}
+                                    disabled={periodUnavailable}
                                     title="Descargar reporte interactivo standalone en HTML"
                                     style={{ fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '0.8125rem', borderColor: 'var(--color-primary)', color: 'var(--color-primary)' }}
                                 >
@@ -3876,7 +3899,16 @@ const CajaGastos = () => {
                             </div>
                         </div>
 
-                        <div className="grid dashboard-kpi-grid-liquid dashboard-staggered-grid">
+                        {periodUnavailable ? (
+                            previousMonthQuery.isError ? (
+                                <div role="alert" className="card-body">
+                                    No se pudo cargar el mes pasado.{' '}
+                                    <button type="button" className="btn btn-secondary btn-sm" onClick={() => previousMonthQuery.refetch()}>
+                                        Reintentar
+                                    </button>
+                                </div>
+                            ) : <p role="status" className="card-body">Cargando movimientos del mes pasado...</p>
+                        ) : <div className="grid dashboard-kpi-grid-liquid dashboard-staggered-grid">
                             <div className="card kpi-card dashboard-kpi-card dashboard-kpi-card--success animate-slide-up">
                                 <div className="dashboard-kpi-shell">
                                     <div className="dashboard-kpi-row">
@@ -3962,7 +3994,7 @@ const CajaGastos = () => {
                                     </div>
                                 </div>
                             </div>
-                        </div>
+                        </div>}
                     </div>
 
                     {/* Tabla de Movimientos Registrados a Ancho Completo */}
@@ -3988,6 +4020,7 @@ const CajaGastos = () => {
                                         type="button"
                                         className="btn btn-secondary btn-sm"
                                         onClick={handleExportCSV}
+                                        disabled={periodUnavailable}
                                         title="Exportar movimientos listados a formato CSV"
                                         style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '0.8125rem' }}
                                     >
@@ -4174,7 +4207,7 @@ const CajaGastos = () => {
                             </div>
                         </div>
 
-                        {loadingMovimientos ? (
+                        {periodUnavailable && previousMonthQuery.isError ? null : (loadingMovimientos || periodUnavailable) ? (
                             <div className="expenses-skeleton-list" aria-busy="true">
                                 {[1, 2, 3].map((item) => (
                                     <div key={item} className="skeleton expenses-skeleton-row" />
@@ -6363,6 +6396,9 @@ const CajaGastos = () => {
                 open={receiptModalState.open}
                 onClose={closeReceiptModal}
                 receiptUrl={receiptModalState.url}
+                receiptUrls={receiptModalState.movement?.attachment_urls?.includes(receiptModalState.url)
+                    ? receiptModalState.movement.attachment_urls.filter((url, _index, urls) => urls.indexOf(url) === _index)
+                    : []}
                 movement={receiptModalState.movement}
             />
         </div>

@@ -28,6 +28,11 @@ test('Expense category details use exact, dated and stable pages without changin
     await list({ limit: '500', offset: '100' });
     assert.match(queries[1].sql, /ORDER BY m\.fecha_movimiento DESC, m\.created_at DESC\s+LIMIT \$1$/);
     assert.deepEqual(queries[1].params, [500]);
+
+    await list({ from: '2026-11-01', to: '2026-11-30', limit: '101', offset: '100' });
+    assert.match(queries[2].sql, /m\.fecha_movimiento >= \$1::date AND m\.fecha_movimiento <= \$2::date/);
+    assert.match(queries[2].sql, /ORDER BY m\.fecha_movimiento DESC, m\.created_at DESC, m\.id DESC, m\.origen DESC\s+LIMIT \$3 OFFSET \$4/);
+    assert.deepEqual(queries[2].params, ['2026-11-01', '2026-11-30', 101, 100]);
 });
 
 test('Actualiza el voucher de un ingreso en la tabla de su origen', async () => {
@@ -53,13 +58,71 @@ test('Actualiza el voucher de un ingreso en la tabla de su origen', async () => 
     assert.equal(queries.length, 0);
 
     assert.equal((await update('operador', '42', body)).data.voucher_archivo_url, voucher);
-    assert.match(queries[0].sql, /UPDATE nl_fin_movimientos\s+SET voucher_archivo_url = \$2\s+WHERE id = \$1 AND tipo = 'ingreso'/);
+    assert.match(queries[0].sql, /UPDATE nl_fin_movimientos\s+SET voucher_archivo_url = CASE[\s\S]+WHERE id = \$1 AND tipo = 'ingreso'/);
     assert.equal((await update('socio', '42', { ...body, origen: 'pago_pedido' })).status, 200);
-    assert.match(queries[1].sql, /UPDATE nl_pagos\s+SET voucher_archivo_url = \$2\s+WHERE id = \$1 AND movimiento_id IS NULL/);
-    assert.deepEqual(queries.map(({ params }) => params), [[42, voucher], [42, voucher]]);
+    assert.match(queries[1].sql, /UPDATE nl_pagos\s+SET voucher_archivo_url = CASE[\s\S]+WHERE id = \$1 AND movimiento_id IS NULL/);
+    assert.deepEqual(queries.map(({ params }) => params), [[42, voucher, null], [42, voucher, null]]);
+
+    const invoice = '/uploads/sustento-1732190000-invoice.pdf';
+    const multiple = updateIncomeVoucherSchema.parse({ ...body, attachment_urls: [invoice, voucher] });
+    assert.equal((await update('operador', '42', multiple)).status, 200);
+    assert.deepEqual(queries[2].params, [42, invoice, [invoice, voucher]]);
+    assert.equal((await update('operador', '42', { ...multiple, attachment_urls: [] })).status, 200);
+    assert.deepEqual(queries[3].params, [42, null, []]);
 
     pool.query = async () => ({ rows: [] });
     assert.equal((await update('admin', '42', body)).status, 404);
+});
+
+test('New cash movements persist distinct attachments and keep the legacy primary file', async () => {
+    const urls = ['/uploads/sustento-invoice.pdf', '/uploads/sustento-voucher.webp'];
+    const payload = {
+        tipo: 'egreso',
+        tipo_fondo: 'banco',
+        monto: 45,
+        categoria_gasto: 'logistica',
+        grupo_gasto: 'operativo',
+        sustento_tipo: 'simple',
+        attachment_urls: urls
+    };
+    const valid = createMovimientoFinancieroSchema.parse(payload);
+    for (const invalid of [['javascript:alert(1)'], Array(11).fill(urls[0])]) {
+        assert.equal(createMovimientoFinancieroSchema.safeParse({ ...payload, attachment_urls: invalid }).success, false);
+    }
+    const writes = [];
+    const pool = { query: async (sql, params) => {
+        if (sql.includes('INSERT') || sql.includes('UPDATE')) writes.push({ sql, params });
+        return { rows: [{ id: 42 }] };
+    } };
+    const repo = makeFinancePgRepository({ pool });
+    await repo.createMovement({ movementInput: valid, actorUserId: 7 });
+    assert.match(writes[0].sql, /attachment_urls, voucher_archivo_url/);
+    assert.equal(writes[0].params[19], urls[0]);
+    assert.deepEqual(writes[0].params[24], urls);
+    await repo.updateMovement({ movementId: 42, movementInput: { ...valid, attachment_urls: [urls[1]] } });
+    assert.equal(writes[1].params[20], urls[1]);
+    assert.deepEqual(writes[1].params[23], [urls[1]]);
+    await repo.createMovement({ movementInput: { ...valid, tipo: 'ingreso' }, actorUserId: 7 });
+    assert.equal(writes[2].params[19], null);
+    assert.deepEqual(writes[2].params.slice(24), [urls, urls[0]]);
+});
+
+test('Consolidated payment sends validated attachments separately from the issued document', async () => {
+    const service = makeFinanceService({ financeRepository: {
+        registerConsolidatedPayment: async ({ consolidatedInput }) => {
+            captured = consolidatedInput;
+            return { accountError: 'stubbed persistence boundary' };
+        }
+    } });
+    let captured;
+    const comprobante = { pdfUrl: 'https://example.test/fiscal.pdf' };
+    const payload = { totalCobrado: 45, orderPayments: [], comprobante };
+    await service.registerConsolidatedPayment({ user: { tipo: 'operador' }, body: { ...payload, attachment_urls: ['bad'] } });
+    assert.equal(captured, undefined);
+    const urls = ['/uploads/sustento-invoice.pdf', '/uploads/sustento-voucher.webp'];
+    await service.registerConsolidatedPayment({ user: { tipo: 'operador' }, body: { ...payload, attachment_urls: urls } });
+    assert.deepEqual(captured.attachment_urls, urls);
+    assert.equal(captured.comprobante, comprobante);
 });
 
 test('Gastos y Sustentos: Permite gasto con sustento fiscal válido', () => {

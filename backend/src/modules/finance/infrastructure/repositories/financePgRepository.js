@@ -179,7 +179,8 @@ export const makeFinancePgRepository = ({ pool }) => ({
         params.push(queryLimit);
         const limitParam = params.length;
         const queryOffset = Number(offset || 0);
-        const paginated = hasCategory && Number.isSafeInteger(queryOffset) && queryOffset > 0;
+        const canPaginate = hasCategory || Boolean(from && to);
+        const paginated = canPaginate && Number.isSafeInteger(queryOffset) && queryOffset > 0;
         if (paginated) params.push(queryOffset);
 
         const result = await pool.query(
@@ -206,6 +207,7 @@ export const makeFinancePgRepository = ({ pool }) => ({
                      m.sustento_emisor_razon_social,
                      m.sustento_archivo_url,
                      m.voucher_archivo_url,
+                     m.attachment_urls,
                      m.sustento_observacion,
                      m.clinica_id,
                      m.creado_por,
@@ -308,6 +310,7 @@ export const makeFinancePgRepository = ({ pool }) => ({
                      COALESCE(comp.receptor_razon_social, NULL::text) as sustento_emisor_razon_social,
                      COALESCE(comp.pdf_url, NULL::text) as sustento_archivo_url,
                      p.voucher_archivo_url,
+                     p.attachment_urls,
                      p.notas as sustento_observacion,
                      p.clinica_id,
                      p.creado_por,
@@ -348,7 +351,7 @@ export const makeFinancePgRepository = ({ pool }) => ({
                  WHERE (p.metodo IS NULL OR p.metodo != 'saldo_favor') AND p.movimiento_id IS NULL
              ) m
              ${where}
-             ORDER BY m.fecha_movimiento DESC, m.created_at DESC${hasCategory ? ', m.id DESC, m.origen DESC' : ''}
+             ORDER BY m.fecha_movimiento DESC, m.created_at DESC${canPaginate ? ', m.id DESC, m.origen DESC' : ''}
              LIMIT $${limitParam}${paginated ? ` OFFSET $${params.length}` : ''}`,
             params
         );
@@ -379,7 +382,8 @@ export const makeFinancePgRepository = ({ pool }) => ({
             sustento_fecha_emision,
             sustento_archivo_url,
             sustento_nota,
-            sustento_observacion
+            sustento_observacion,
+            attachment_urls
         } = movementInput;
 
         let sesionCajaId = null;
@@ -396,14 +400,14 @@ export const makeFinancePgRepository = ({ pool }) => ({
                 beneficiario, producto_id, clinica_id, descripcion, referencia,
                 sustento_tipo, sustento_comprobante_tipo, sustento_emisor_doc, sustento_emisor_razon_social,
                 sustento_serie, sustento_numero, sustento_fecha_emision, sustento_archivo_url,
-                sustento_nota, sustento_observacion, creado_por, sesion_caja_id
+                sustento_nota, sustento_observacion, creado_por, sesion_caja_id, attachment_urls, voucher_archivo_url
             )
             VALUES (
                 $1, $2, $3, COALESCE($4::date, CURRENT_DATE), $5, $6, $7,
                 $8, $9, $10, $11, $12,
                 $13, $14, $15, $16,
                 $17, $18, $19::date, $20,
-                $21, $22, $23, $24
+                $21, $22, $23, $24, $25::text[], $26
             )
             RETURNING *`,
             [
@@ -426,11 +430,13 @@ export const makeFinancePgRepository = ({ pool }) => ({
                 sustento_serie || null,
                 sustento_numero || null,
                 sustento_fecha_emision || null,
-                sustento_archivo_url || null,
+                (attachment_urls === undefined ? sustento_archivo_url : (tipo === 'egreso' ? attachment_urls[0] : null)) || null,
                 sustento_nota || null,
                 sustento_observacion || null,
                 actorUserId,
-                sesionCajaId
+                sesionCajaId,
+                attachment_urls ?? null,
+                tipo === 'ingreso' ? attachment_urls?.[0] || null : null
             ]
         );
 
@@ -459,7 +465,8 @@ export const makeFinancePgRepository = ({ pool }) => ({
             sustento_fecha_emision,
             sustento_archivo_url,
             sustento_nota,
-            sustento_observacion
+            sustento_observacion,
+            attachment_urls
         } = movementInput;
 
         const result = await pool.query(
@@ -485,7 +492,9 @@ export const makeFinancePgRepository = ({ pool }) => ({
                  sustento_fecha_emision = $20::date,
                  sustento_archivo_url = $21,
                  sustento_nota = $22,
-                 sustento_observacion = $23
+                 sustento_observacion = $23,
+                 attachment_urls = COALESCE($24::text[], attachment_urls),
+                 voucher_archivo_url = CASE WHEN $24::text[] IS NOT NULL THEN $25 ELSE voucher_archivo_url END
              WHERE id = $1
              RETURNING *`,
             [
@@ -509,9 +518,11 @@ export const makeFinancePgRepository = ({ pool }) => ({
                 sustento_serie || null,
                 sustento_numero || null,
                 sustento_fecha_emision || null,
-                sustento_archivo_url || null,
+                (attachment_urls === undefined ? sustento_archivo_url : (tipo === 'egreso' ? attachment_urls[0] : null)) || null,
                 sustento_nota || null,
-                sustento_observacion || null
+                sustento_observacion || null,
+                attachment_urls ?? null,
+                tipo === 'ingreso' ? attachment_urls?.[0] || null : null
             ]
         );
 
@@ -1421,17 +1432,20 @@ export const makeFinancePgRepository = ({ pool }) => ({
             saldos_favor: saldosFavorRes.rows
         };
     },
-    updateIncomeVoucher: async ({ movementId, origin, voucherUrl }) => {
+    updateIncomeVoucher: async ({ movementId, origin, voucherUrl, attachmentUrls }) => {
+        // Older clients only replace the primary file; keep the rest of the list.
+        const updates = `voucher_archivo_url = CASE WHEN $3::text[] IS NULL THEN COALESCE($2, attachment_urls[2]) ELSE $2 END,
+                          attachment_urls = COALESCE($3::text[], array_remove(ARRAY[$2::text], NULL) || COALESCE(attachment_urls[2:], ARRAY[]::text[]))`;
         const query = origin === 'pago_pedido'
             ? `UPDATE nl_pagos
-               SET voucher_archivo_url = $2
+               SET ${updates}
                WHERE id = $1 AND movimiento_id IS NULL AND metodo IS DISTINCT FROM 'saldo_favor'
-               RETURNING id, voucher_archivo_url`
+               RETURNING id, voucher_archivo_url, attachment_urls`
             : `UPDATE nl_fin_movimientos
-               SET voucher_archivo_url = $2
+               SET ${updates}
                WHERE id = $1 AND tipo = 'ingreso'
-               RETURNING id, voucher_archivo_url`;
-        const result = await pool.query(query, [movementId, voucherUrl]);
+               RETURNING id, voucher_archivo_url, attachment_urls`;
+        const result = await pool.query(query, [movementId, voucherUrl, attachmentUrls ?? null]);
         return result.rows[0] ?? null;
     },
 
@@ -1501,14 +1515,14 @@ export const makeFinancePgRepository = ({ pool }) => ({
                     referencia, sustento_tipo, sustento_comprobante_tipo,
                     sustento_serie, sustento_numero, sustento_emisor_doc,
                     sustento_emisor_razon_social, sustento_archivo_url,
-                    sesion_caja_id, creado_por, voucher_archivo_url
+                    sesion_caja_id, creado_por, voucher_archivo_url, attachment_urls
                 ) VALUES (
                     'ingreso', $1, $2, COALESCE($3::date, CURRENT_DATE), $4,
                     NULL, 'cobro_pedido', $5, $6,
                     $7, $8, $9,
                     $10, $11, $12,
                     $13, $14,
-                    $15, $16, $17
+                    $15, $16, $17, $18::text[]
                 ) RETURNING *`,
                 [
                     tipo_fondo,
@@ -1527,7 +1541,8 @@ export const makeFinancePgRepository = ({ pool }) => ({
                     archivoUrl,
                     sesionCajaId,
                     actorUserId,
-                    consolidatedInput.sustento_archivo_url || null
+                    (consolidatedInput.attachment_urls === undefined ? consolidatedInput.sustento_archivo_url : consolidatedInput.attachment_urls[0]) || null,
+                    consolidatedInput.attachment_urls ?? null
                 ]
             );
 

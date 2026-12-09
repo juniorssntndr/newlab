@@ -79,6 +79,12 @@ export const createPagoSchema = z.object({
     motivo_descuento: z.string().trim().max(300).optional().nullable()
 });
 
+const cashAttachmentUrlSchema = z.string().trim().max(2000).regex(
+    /^(?:\/uploads\/|https?:\/\/[a-z\d.-]+(?::\d+)?\/storage\/v1\/object\/public\/[a-z\d._%-]+\/sustentos\/)sustento-[a-z\d_-]+\.(?:jpe?g|png|webp|gif|avif|bmp|heic|heif|tiff?|pdf)$/i,
+    'Selecciona una imagen o PDF cargado en Caja'
+);
+export const cashAttachmentUrlsSchema = z.array(cashAttachmentUrlSchema).max(10);
+
 export const createMovimientoFinancieroSchema = z.object({
     tipo: z.enum(['ingreso', 'egreso']).default('egreso'),
     tipo_fondo: z.enum(['caja', 'banco']).optional().nullable(),
@@ -102,6 +108,7 @@ export const createMovimientoFinancieroSchema = z.object({
     sustento_numero: z.string().trim().max(30).optional().nullable(),
     sustento_fecha_emision: z.string().max(30).optional().nullable(),
     sustento_archivo_url: z.string().trim().max(2000).optional().nullable(),
+    attachment_urls: cashAttachmentUrlsSchema.optional(),
     sustento_nota: z.string().trim().max(1000).optional().nullable(),
     sustento_observacion: z.string().trim().max(1000).optional().nullable()
 }).superRefine((value, ctx) => {
@@ -134,10 +141,8 @@ export const updateMovimientoFinancieroSchema = createMovimientoFinancieroSchema
 
 export const updateIncomeVoucherSchema = z.object({
     origen: z.enum(['movimiento', 'pago_pedido']),
-    voucher_archivo_url: z.string().trim().max(2000).regex(
-        /^(?:\/uploads\/|https?:\/\/[a-z\d.-]+(?::\d+)?\/storage\/v1\/object\/public\/[a-z\d._%-]+\/sustentos\/)sustento-[a-z\d_-]+\.(?:jpe?g|png|webp|gif|avif|bmp|heic|heif|tiff?|pdf)$/i,
-        'Selecciona una imagen o PDF cargado en Caja'
-    ).nullable()
+    voucher_archivo_url: cashAttachmentUrlSchema.nullable(),
+    attachment_urls: cashAttachmentUrlsSchema.optional()
 });
 
 export const registerClientSchema = z.object({

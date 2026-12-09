@@ -15,6 +15,34 @@ export const useFinanceMovementsQuery = ({ filters }) => {
 
 const EXPENSE_PAGE_SIZE = 100;
 
+export const useFinanceMovementsRangeQuery = ({ from, to, search, enabled }) => {
+    const { getHeaders } = useAuth();
+    const filters = { from, to, search };
+    return useQuery({
+        queryKey: [...financeKeys.movements(), 'complete-range', filters],
+        enabled,
+        queryFn: async ({ signal }) => {
+            const movements = [];
+            const seen = new Set();
+            const headers = getHeaders();
+            for (let offset = 0; ; offset += EXPENSE_PAGE_SIZE) {
+                signal.throwIfAborted();
+                const page = await fetchFinanceMovements({
+                    filters: { ...filters, limit: EXPENSE_PAGE_SIZE + 1, offset },
+                    headers
+                });
+                for (const movement of page.slice(0, EXPENSE_PAGE_SIZE)) {
+                    const key = `${movement.origen}:${movement.id}`;
+                    if (seen.has(key)) throw new Error('Los movimientos cambiaron durante la lectura. Intenta nuevamente.');
+                    seen.add(key);
+                    movements.push(movement);
+                }
+                if (page.length <= EXPENSE_PAGE_SIZE) return movements;
+            }
+        }
+    });
+};
+
 export const useFinanceExpenseCategoryQuery = ({ category, from, to }) => {
     const { getHeaders } = useAuth();
     const filters = { tipo: 'egreso', categoria_gasto: category, from, to };

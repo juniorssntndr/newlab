@@ -6,15 +6,19 @@ export default function ReceiptPreviewModal({
     open,
     onClose,
     receiptUrl,
+    receiptUrls = [],
     movement = null
 }) {
     const [zoom, setZoom] = useState(1);
     const [rotation, setRotation] = useState(0);
+    const [position, setPosition] = useState(0);
 
     if (!open || !receiptUrl) return null;
 
-    const fullUrl = resolveImageUrl(receiptUrl);
-    const isPdf = receiptUrl.toLowerCase().endsWith('.pdf') || receiptUrl.includes('application/pdf');
+    const urls = receiptUrls.length ? receiptUrls : [receiptUrl];
+    const activeUrl = urls[position];
+    const fullUrl = resolveImageUrl(activeUrl);
+    const isPdf = /\.pdf(?:[?#]|$)/i.test(activeUrl) || activeUrl.includes('application/pdf');
 
     const handleReset = () => {
         setZoom(1);
@@ -23,7 +27,13 @@ export default function ReceiptPreviewModal({
 
     const handleClose = () => {
         handleReset();
+        setPosition(0);
         onClose();
+    };
+
+    const move = (offset) => {
+        handleReset();
+        setPosition((current) => current + offset);
     };
 
     return (
@@ -98,6 +108,17 @@ export default function ReceiptPreviewModal({
             )}
         >
             <div className="receipt-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                {urls.length > 1 && (
+                    <div role="group" aria-label="Adjuntos del movimiento" className="modal-footer-actions">
+                        <button type="button" className="btn btn-secondary btn-sm" disabled={position === 0} onClick={() => move(-1)}>
+                            Anterior
+                        </button>
+                        <span aria-live="polite">Adjunto {position + 1} de {urls.length}</span>
+                        <button type="button" className="btn btn-secondary btn-sm" disabled={position === urls.length - 1} onClick={() => move(1)}>
+                            Siguiente
+                        </button>
+                    </div>
+                )}
                 {movement && (
                     <div style={{
                         display: 'grid',
