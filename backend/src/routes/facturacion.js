@@ -15,6 +15,7 @@ import { writeAuditEvent } from '../services/audit.js';
 import { apisperuIdentityAdapter } from '../infrastructure/identity/apisperuIdentityAdapter.js';
 import { BillingServiceError, buildInvoiceSnapshot } from '../modules/billing/application/services/billingService.js';
 import { makeBillingPgRepository } from '../modules/billing/infrastructure/repositories/billingPgRepository.js';
+import { findCollectibleInvoice } from '../modules/billing/infrastructure/repositories/collectibleInvoice.js';
 import { FiscalRucError, verifyFiscalRuc } from '../modules/identity/fiscalRucVerification.js';
 
 
@@ -169,12 +170,19 @@ const handleFiscalSubmission = (previewOnly) => async (req, res, next) => {
             if (billingData) billingData = { ...billingData, client: verifiedRecipient };
         }
 
+        const sendPreview = async preview => {
+            if (req.body.forCollection !== true || tipoComprobante !== '01') return res.json(preview);
+            const existingInvoice = await findCollectibleInvoice(pool, {
+                orderIds: orderIdsToCheck, recipient: preview.receptorDoc, total: preview.total
+            });
+            return res.json({ ...preview, existingInvoice });
+        };
         let comprobante;
         if (isLegacyBillingMode(req)) {
             comprobante = await facturacionDeps.emitirComprobanteSunat(pool, req.params.pedidoId, tipoComprobante, billingData, verifiedRecipient, {
                 orderIds: orderIdsToCheck, idempotencyKey, previewOnly, previewRevision
             });
-            if (previewOnly) return res.json(comprobante);
+            if (previewOnly) return await sendPreview(comprobante);
         } else {
             const billingModule = getBillingModule(req);
             if (!billingModule?.billingController || !billingModule?.billingRepository) {
@@ -194,7 +202,7 @@ const handleFiscalSubmission = (previewOnly) => async (req, res, next) => {
                 snapshot.customerAddress = verifiedRecipient.address;
             }
             if (previewOnly) {
-                return res.json(await billingModule.billingService.createInvoice(snapshot, {
+                return await sendPreview(await billingModule.billingService.createInvoice(snapshot, {
                     tipoComprobante, orderIds: orderIdsToCheck, previewOnly
                 }));
             }

@@ -435,7 +435,7 @@ export const makeBillingPgRepository = ({ pool }) => ({
         );
         return result.rowCount === 1;
     },
-    markInvoiceResult: async (invoiceId, result, { xmlBase64, cdrZipBase64 } = {}) => {
+    markInvoiceResult: async (invoiceId, result, { xmlBase64, cdrZipBase64, cdrConflict } = {}) => {
         const sunatState = mapInvoiceStatusToSunatState(result.invoiceStatus);
 
         await pool.query(
@@ -449,7 +449,8 @@ export const makeBillingPgRepository = ({ pool }) => ({
                  hash_cpe = COALESCE($6, hash_cpe),
                  cdr_code = COALESCE($7, cdr_code),
                  cdr_description = COALESCE($8, cdr_description),
-                 provider_error = NULL,
+                 provider_error = CASE WHEN $12::boolean THEN '{"cdrConflict":true}'::jsonb
+                                       WHEN provider_error->>'cdrConflict' = 'true' THEN provider_error END,
                  sent_at = CASE WHEN $1::text IN ('aceptado', 'rechazado') THEN COALESCE(sent_at, NOW()) ELSE sent_at END,
                  accepted_at = CASE WHEN $1::text = 'aceptado' THEN COALESCE(accepted_at, NOW()) ELSE accepted_at END,
                  rejected_at = CASE WHEN $1::text = 'rechazado' THEN COALESCE(rejected_at, NOW()) ELSE rejected_at END,
@@ -474,7 +475,8 @@ export const makeBillingPgRepository = ({ pool }) => ({
                 result.cdrDescription || null,
                 Number(invoiceId),
                 xmlBase64 || null,
-                cdrZipBase64 || null
+                cdrZipBase64 || null,
+                Boolean(cdrConflict)
             ]
         );
     },
@@ -704,9 +706,17 @@ export const makeBillingPgRepository = ({ pool }) => ({
     getIssuerConfig: async () => getActiveIssuer(pool),
     getInvoiceProviderReference: async (invoiceId) => {
         const result = await pool.query(
-            `SELECT id, tipo_comprobante, serie, correlativo, estado_sunat, external_id, pdf_url, xml_url, cdr_url
-             FROM nl_comprobantes
-             WHERE id = $1
+            `SELECT c.id, tipo_comprobante, serie, correlativo, estado_sunat, external_id, pdf_url, xml_url, cdr_url,
+                    receptor_documento, (provider_error->>'cdrConflict' = 'true'
+                        OR (tipo_comprobante = '01' AND a.cdr_zip_base64 IS NOT NULL
+                            AND (cdr_code <> '0' OR provider_error IS NOT NULL OR rejected_at IS NOT NULL))) AS cdr_conflict,
+                    CASE WHEN sent_at IS NOT NULL AND estado_sunat IN ('generado','error')
+                              AND (cdr_code IS NULL OR cdr_code = '0') AND provider_error IS NULL
+                              AND receptor_tipo_doc = '6' AND rejected_at IS NULL
+                         THEN a.cdr_zip_base64 END AS archive
+             FROM nl_comprobantes c
+             LEFT JOIN nl_comprobante_archivos a ON a.comprobante_id = c.id
+             WHERE c.id = $1
              LIMIT 1`,
             [Number(invoiceId)]
         );
@@ -718,6 +728,10 @@ export const makeBillingPgRepository = ({ pool }) => ({
         const row = result.rows[0];
         return {
             invoiceId: String(row.id),
+            archive: row.archive,
+            cdrConflict: row.cdr_conflict,
+            recipientRuc: row.receptor_documento,
+            ticket: row.external_id,
             tipoComprobante: row.tipo_comprobante,
             serie: row.serie,
             correlativo: String(row.correlativo),

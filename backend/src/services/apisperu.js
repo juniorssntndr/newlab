@@ -9,9 +9,7 @@
  */
 
 import { logger } from '../lib/logger.js';
-import { makeApisperuAdapter } from '../infrastructure/apisperu/apisperuAdapter.js';
-import { hasDemoInvoiceEvidence } from '../infrastructure/apisperu/fiscalInvoicePolicy.js';
-import { mapStatusResponseToBillingResult } from '../infrastructure/apisperu/mappers/fromProvider.js';
+import { makeApisperuBillingAcl } from '../modules/billing/infrastructure/adapters/apisperuBillingAcl.js';
 import { makeBillingPgRepository } from '../modules/billing/infrastructure/repositories/billingPgRepository.js';
 
 // ─── Ubigeo → Jurisdiction lookup ───────────────────────────────────────────
@@ -196,10 +194,7 @@ async function callApisperu(token, method, path, body = null) {
 
 // ─── Emit Boleta or Factura ──────────────────────────────────────────────────
 export async function emitirComprobanteSunat(pool, pedidoId, tipoComprobante, billingData = null, verifiedRecipient, options = {}) {
-    const [{ makeApisperuBillingAcl }, { buildInvoiceSnapshot, makeBillingService }] = await Promise.all([
-        import('../modules/billing/infrastructure/adapters/apisperuBillingAcl.js'),
-        import('../modules/billing/application/services/billingService.js')
-    ]);
+    const { buildInvoiceSnapshot, makeBillingService } = await import('../modules/billing/application/services/billingService.js');
     const billingRepository = makeBillingPgRepository({ pool });
     const orderIds = options.orderIds ?? [Number(pedidoId)];
     const snapshots = await Promise.all(orderIds.map((id) => billingRepository.getOrderSnapshot(id)));
@@ -410,20 +405,9 @@ export async function emitirNotaCredito(pool, comprobanteId, { motivo, detalles,
 
 // ─── Consultar estado SUNAT del comprobante ──────────────────────────────────
 export async function consultarEstadoSunat(pool, comprobanteId) {
-    const compRes = await pool.query('SELECT * FROM nl_comprobantes WHERE id = $1', [comprobanteId]);
-    if (compRes.rows.length === 0) throw new Error('Comprobante no encontrado.');
-    const comp = compRes.rows[0];
-    if (comp.estado_sunat === 'registrado_sol' || hasDemoInvoiceEvidence(comp)) {
-        return { comprobanteId, invoiceStatus: 'GENERATED', cdrDescription: 'El folio requiere conciliación manual.' };
-    }
-
-    const empRes = await pool.query('SELECT token_apisperu, entorno, ruc FROM nl_empresas WHERE activo = true LIMIT 1');
-    if (empRes.rows.length === 0) throw new Error('No hay empresa emisora configurada.');
-    const { token_apisperu: token, entorno, ruc } = empRes.rows[0];
-    const reference = { tipoComprobante: comp.tipo_comprobante, serie: comp.serie, correlativo: comp.correlativo };
-    const data = await makeApisperuAdapter().getInvoiceStatus({ token, entorno, ruc, ...reference });
-    const result = mapStatusResponseToBillingResult({ providerResponse: data, reference });
-    await makeBillingPgRepository({ pool }).markInvoiceResult(comprobanteId, result, result);
+    const billingRepository = makeBillingPgRepository({ pool });
+    const result = await makeApisperuBillingAcl({ billingRepository }).getComprobanteStatus(comprobanteId);
+    await billingRepository.markInvoiceResult(comprobanteId, result, result);
     const fiscalState = { SENT: 'aceptado', REJECTED: 'rechazado', GENERATED: 'generado' }[result.invoiceStatus];
     return { ...result, estadoCpe: fiscalState, comprobanteId, xmlBase64: undefined, cdrZipBase64: undefined };
 }

@@ -1,3 +1,5 @@
+import { findCollectibleInvoice } from '../../../billing/infrastructure/repositories/collectibleInvoice.js';
+
 const buildEstadoPagoCase = (alias = 'p', pagoAlias = 'pg') => `CASE
         WHEN COALESCE(${pagoAlias}.monto_pagado, 0) >= ${alias}.total THEN 'cancelado'
         WHEN COALESCE(${pagoAlias}.monto_pagado, 0) > 0 THEN 'pago_parcial'
@@ -1507,6 +1509,22 @@ export const makeFinancePgRepository = ({ pool }) => ({
             const emisorDoc = compObj.docIdentidad || consolidatedInput.sustento_emisor_doc || null;
             const emisorRazon = compObj.razonSocial || consolidatedInput.sustento_emisor_razon_social || null;
             const archivoUrl = compObj.pdfUrl || null;
+            let lockedInvoiceId;
+            if (compObj.comprobanteId) {
+                const invoice = await findCollectibleInvoice(client, {
+                    orderIds: orderPayments.map(item => item.orderId || item.pedido_id),
+                    recipient: emisorDoc, total: totalNumRounded, invoiceId: compObj.comprobanteId, type: compTipo
+                });
+                if (!invoice || invoice.serie !== sustentoSerie
+                    || (compObj.tipo && compObj.tipo !== (compTipo === '01' ? 'factura' : 'boleta'))
+                    || (consolidatedInput.sustento_comprobante_tipo && consolidatedInput.sustento_comprobante_tipo !== compTipo)
+                    || sustentoNumero !== invoice.serie + '-' + String(invoice.correlativo).padStart(8, '0')
+                    || orderPayments.some(item => Number(item.descuento || 0) !== 0 || Number(item.descuento_aplicado || 0) !== 0)) {
+                    await client.query('ROLLBACK');
+                    return { validationError: 'El comprobante no coincide con el cobro o ya tiene un pago registrado.' };
+                }
+                lockedInvoiceId = invoice.id;
+            }
 
             const movResult = await client.query(
                 `INSERT INTO nl_fin_movimientos (
@@ -1626,10 +1644,10 @@ export const makeFinancePgRepository = ({ pool }) => ({
                 pagosRegistrados.push(pagoResult.rows[0]);
             }
 
-            if (comprobante.comprobanteId && pagosRegistrados.length > 0) {
+            if (lockedInvoiceId && pagosRegistrados.length > 0) {
                 await client.query(
                     `UPDATE nl_comprobantes SET pago_id = $1 WHERE id = $2`,
-                    [pagosRegistrados[0].id, comprobante.comprobanteId]
+                    [pagosRegistrados[0].id, lockedInvoiceId]
                 );
             }
 

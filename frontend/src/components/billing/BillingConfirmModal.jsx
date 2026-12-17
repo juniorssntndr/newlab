@@ -29,6 +29,7 @@ const BillingConfirmModal = ({
     receptorAddress,
     lines,
     collectedToday,
+    existingInvoice,
     base,
     igv,
     total,
@@ -42,7 +43,7 @@ const BillingConfirmModal = ({
         <Modal
             open={open}
             onClose={confirming ? undefined : onClose}
-            title="Confirmar emisión"
+            title={existingInvoice ? 'Confirmar cobro de factura aceptada' : 'Confirmar emisión'}
             size={lines ? 'lg' : undefined}
             footer={
                 <>
@@ -67,12 +68,12 @@ const BillingConfirmModal = ({
                                     style={{ width: '1rem', height: '1rem', borderWidth: '2px', display: 'inline-block' }}
                                     aria-hidden="true"
                                 />
-                                {' '}Enviando...
+                                {' '}{existingInvoice ? 'Registrando cobro...' : 'Enviando...'}
                             </>
                         ) : (
                             <>
                                 <i className="bi bi-send-check-fill" aria-hidden="true" />
-                                {' '}Confirmar y emitir
+                                {' '}{existingInvoice ? 'Registrar cobro sin emitir' : 'Confirmar y emitir'}
                             </>
                         )}
                     </button>
@@ -169,8 +170,9 @@ const BillingConfirmModal = ({
                 }}>
                     <i className="bi bi-info-circle-fill" aria-hidden="true" style={{ color: 'var(--color-primary)', marginTop: '1px', flexShrink: 0 }} />
                     <span>
-                        Al confirmar se enviará el comprobante a SUNAT y se reservará un correlativo.
-                        Esta acción no se puede deshacer inmediatamente.
+                        {existingInvoice
+                            ? `Factura ${existingInvoice.serie}-${String(existingInvoice.correlativo).padStart(8, '0')} aceptada. Confirme solo si ya recibió el pago. No se emitirá otra factura.`
+                            : 'Al confirmar se enviará el comprobante a SUNAT y se reservará un correlativo. Esta acción no se puede deshacer inmediatamente.'}
                     </span>
                 </div>
             </div>

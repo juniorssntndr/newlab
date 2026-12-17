@@ -2126,7 +2126,7 @@ const CajaGastos = () => {
                 };
                 const inputKey = JSON.stringify([payload, orderPayments, createForm, activeSession.id, localDateInputValue()]);
                 if (!review) {
-                    const preview = await previewInvoice({ orderId: primaryOrder.id, payload, headers: getHeaders() });
+                    const preview = await previewInvoice({ orderId: primaryOrder.id, payload: { ...payload, forCollection: true }, headers: getHeaders() });
                     if (!preview?.revision) throw new Error('No se pudo verificar el detalle fiscal.');
                     setFiscalReview({ preview, inputKey, collectedToday: totalCobrar });
                     return;
@@ -2136,13 +2136,15 @@ const CajaGastos = () => {
                 if (fiscalRequest.current?.revision !== previewRevision) {
                     fiscalRequest.current = { revision: previewRevision, key: crypto.randomUUID() };
                 }
-                toastId = toast.loading('Emitiendo comprobante electrónico...');
-                const invoice = await createInvoiceMutation.mutateAsync({
+                if (!review.preview.existingInvoice) toastId = toast.loading('Emitiendo comprobante electrónico...');
+                const invoice = review.preview.existingInvoice ?? await createInvoiceMutation.mutateAsync({
                     orderId: primaryOrder.id,
                     payload: { ...payload, previewRevision, idempotencyKey: fiscalRequest.current.key }
                 });
                 if (!invoice?.aceptacion_fiscal_confirmada || !invoice.id || !invoice.serie || !invoice.correlativo) {
-                    throw new Error('La emisión no está confirmada. Revisa el folio en Facturación SUNAT antes de volver a intentar. No se registró el cobro.');
+                    const folio = invoice?.serie && invoice?.correlativo
+                        ? ` ${invoice.serie}-${String(invoice.correlativo).padStart(8, '0')}` : '';
+                    throw new Error(`Emisión${folio} sin confirmar. En Facturación SUNAT → Comprobantes emitidos, use Consultar estado. No vuelva a emitir. No se registró el cobro.`);
                 }
                 const id = String(invoice.id);
                 if (invoice.pago_id || attemptedFiscalPayments.current.has(id)) {
