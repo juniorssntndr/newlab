@@ -16,6 +16,7 @@ import { apisperuIdentityAdapter } from '../infrastructure/identity/apisperuIden
 import { BillingServiceError, buildInvoiceSnapshot } from '../modules/billing/application/services/billingService.js';
 import { makeBillingPgRepository } from '../modules/billing/infrastructure/repositories/billingPgRepository.js';
 import { findCollectibleInvoice } from '../modules/billing/infrastructure/repositories/collectibleInvoice.js';
+import { inspectCollection, parseCollectionIntent } from '../modules/billing/infrastructure/repositories/collectionIntent.js';
 import { FiscalRucError, verifyFiscalRuc } from '../modules/identity/fiscalRucVerification.js';
 
 
@@ -149,6 +150,17 @@ const handleFiscalSubmission = (previewOnly) => async (req, res, next) => {
             }
         }
 
+        let collectionIntent;
+        if (req.body.collectionIntent != null) {
+            collectionIntent = parseCollectionIntent(req.body.collectionIntent, req.user, orderIdsToCheck);
+            if (!collectionIntent || (!previewOnly && !previewRevision)) {
+                return res.status(400).json({ error: 'Revise los datos del cobro y la sesión de caja.' });
+            }
+            const current = await inspectCollection(pool, collectionIntent);
+            if (!current) return res.status(409).json({ error: 'Revise la sesión, el saldo completo por pedido y si hay adelantos ya facturados.' });
+            collectionIntent.cuenta_id = current.accountId;
+            billingData = { ...billingData, mtoImpVenta: current.total };
+        }
         let verifiedRecipient;
         if (tipoComprobante === '01') {
             let client = billingData?.client;
@@ -171,16 +183,29 @@ const handleFiscalSubmission = (previewOnly) => async (req, res, next) => {
         }
 
         const sendPreview = async preview => {
-            if (req.body.forCollection !== true || tipoComprobante !== '01') return res.json(preview);
+            if (!collectionIntent && req.body.forCollection !== true) return res.json(preview);
             const existingInvoice = await findCollectibleInvoice(pool, {
-                orderIds: orderIdsToCheck, recipient: preview.receptorDoc, total: preview.total
+                orderIds: orderIdsToCheck, recipient: preview.receptorDoc, total: preview.total, type: tipoComprobante
             });
-            return res.json({ ...preview, existingInvoice });
+            if (!existingInvoice && collectionIntent) {
+                const { rows: [linked] } = await pool.query(
+                    `SELECT c.serie, c.correlativo FROM nl_comprobantes c
+                     WHERE c.estado_sunat <> 'anulado' AND (c.pedido_id = ANY($1::integer[]) OR EXISTS (
+                        SELECT 1 FROM nl_comprobante_pedidos cp
+                        WHERE cp.comprobante_id = c.id AND cp.pedido_id = ANY($1::integer[])))
+                     ORDER BY c.id DESC LIMIT 1`, [orderIdsToCheck]
+                );
+                if (linked) return res.status(409).json({
+                    error: `Ya existe el comprobante ${linked.serie}-${linked.correlativo}. Revise su estado y el cobro en Caja antes de continuar.`
+                });
+            }
+            return res.json({ ...preview, existingInvoice, accountId: collectionIntent?.cuenta_id,
+                collectedToday: collectionIntent?.totalCobrado });
         };
         let comprobante;
         if (isLegacyBillingMode(req)) {
             comprobante = await facturacionDeps.emitirComprobanteSunat(pool, req.params.pedidoId, tipoComprobante, billingData, verifiedRecipient, {
-                orderIds: orderIdsToCheck, idempotencyKey, previewOnly, previewRevision
+                orderIds: orderIdsToCheck, idempotencyKey, previewOnly, previewRevision, collectionIntent
             });
             if (previewOnly) return await sendPreview(comprobante);
         } else {
@@ -203,7 +228,7 @@ const handleFiscalSubmission = (previewOnly) => async (req, res, next) => {
             }
             if (previewOnly) {
                 return await sendPreview(await billingModule.billingService.createInvoice(snapshot, {
-                    tipoComprobante, orderIds: orderIdsToCheck, previewOnly
+                    tipoComprobante, orderIds: orderIdsToCheck, previewOnly, collectionIntent
                 }));
             }
 
@@ -218,6 +243,7 @@ const handleFiscalSubmission = (previewOnly) => async (req, res, next) => {
                         snapshot,
                         tipoComprobante,
                         idempotencyKey,
+                        collectionIntent,
                         previewRevision,
                         orderIds: orderIdsToCheck
                     }

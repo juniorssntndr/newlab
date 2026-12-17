@@ -402,6 +402,7 @@ export const makeFinanceService = ({ financeRepository }) => ({
 
         const result = await financeRepository.registerConsolidatedPayment({
             actorUserId: user.id,
+            actorType: user.tipo,
             consolidatedInput: {
                 ...body,
                 attachment_urls: attachments.data,

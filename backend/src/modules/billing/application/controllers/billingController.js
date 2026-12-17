@@ -11,7 +11,7 @@ const toControllerError = (error) => {
     if (error.code === 'BILLING_PROVIDER_CONFIG') {
         return { status: 503, code: error.code, message: error.message };
     }
-    if (error.code === 'BILLING_ORDER_ALREADY_LINKED') {
+    if (error.code === 'BILLING_ORDER_ALREADY_LINKED' || error.code === 'COLLECTION_CHANGED') {
         return { status: 409, code: error.code, message: error.message };
     }
     if (error instanceof BillingServiceError) {
@@ -92,6 +92,7 @@ export const makeBillingController = ({ billingService }) => ({
             tipoComprobante: input?.body?.tipoComprobante,
             idempotencyKey: input?.body?.idempotencyKey,
             orderIds: input?.body?.orderIds,
+            collectionIntent: input?.body?.collectionIntent,
             previewRevision: input?.body?.previewRevision
         });
     }, 201),

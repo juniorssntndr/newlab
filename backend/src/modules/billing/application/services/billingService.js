@@ -116,8 +116,8 @@ export class BillingServiceError extends Error {
     }
 }
 
-const reviewPayload = ({ payload, issuer }, orderIds) => ({
-    revision: createHash('sha256').update(JSON.stringify([orderIds.map(Number), issuer.entorno, payload])).digest('hex'),
+const reviewPayload = ({ payload, issuer }, orderIds, intent) => ({
+    revision: createHash('sha256').update(JSON.stringify([orderIds.map(Number), issuer.entorno, payload, ...(intent ? [intent] : [])])).digest('hex'),
     tipoComprobante: payload.tipoDoc,
     receptorName: payload.client.rznSocial,
     receptorDoc: payload.client.numDoc,
@@ -203,7 +203,7 @@ export const makeBillingService = ({ billingRepository, billingProviderAcl, now 
                     }
                     throw new BillingServiceError('BILLING_PREVIEW_UNAVAILABLE', 'No se pudo preparar la revisión fiscal.', 503);
                 }
-                const preview = reviewPayload(prepared, options.orderIds ?? [draft.orderId]);
+                const preview = reviewPayload(prepared, options.orderIds ?? [draft.orderId], options.collectionIntent);
                 if (options.previewOnly) return preview;
                 if (options.previewRevision !== preview.revision) {
                     throw new BillingServiceError('BILLING_PREVIEW_STALE', 'Los datos fiscales cambiaron. Revisa el comprobante nuevamente.', 409);
@@ -217,6 +217,7 @@ export const makeBillingService = ({ billingRepository, billingProviderAcl, now 
                 const savedDraft = await billingRepository.saveDraft(draft, {
                     tipoComprobante: seriesResolution.tipoComprobante,
                     idempotencyKey: options.idempotencyKey,
+                    collectionIntent: options.collectionIntent,
                     orderIds: options.orderIds
                 });
                 if (!savedDraft?.draftId) {

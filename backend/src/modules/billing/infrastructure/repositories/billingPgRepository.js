@@ -1,4 +1,5 @@
 import { InvoiceStatus, OrderStatus, PaymentStatus } from '@newlab/contracts';
+import { inspectCollection } from './collectionIntent.js';
 import { splitTotalIntoTax } from '../../../pricing/pricingCanonical.js';
 import { fiscalIssueDay, hasDemoInvoiceEvidence, hasFiscalAcceptance } from '../../../../infrastructure/apisperu/fiscalInvoicePolicy.js';
 
@@ -302,6 +303,13 @@ export const makeBillingPgRepository = ({ pool }) => ({
                 await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`billing_order_lock_${orderId}`]);
             }
 
+            const intent = options.collectionIntent;
+            if (intent) {
+                const current = await inspectCollection(client, intent, { lock: true });
+                if (!current || current.total !== draft.total.amount || current.accountId !== intent.cuenta_id) {
+                    throw Object.assign(new Error('Cambió la caja o el saldo pendiente. Revise el cobro.'), { status: 409, code: 'COLLECTION_CHANGED' });
+                }
+            }
             // Check if active comprobante already exists for idempotency key or orderId
             const existing = await client.query(
                 `SELECT c.*, COALESCE(ARRAY(
@@ -413,6 +421,13 @@ export const makeBillingPgRepository = ({ pool }) => ({
                  SELECT $1, pedido_id FROM unnest($2::int[]) AS pedidos(pedido_id) ON CONFLICT DO NOTHING`,
                 [insertResult.rows[0].id, orderIds]
             );
+            if (intent) {
+                await client.query(
+                    `INSERT INTO nl_intentos_cobro_fiscal (comprobante_id, usuario_id, sesion_id, datos)
+                     VALUES ($1, $2, $3, $4::jsonb)`,
+                    [insertResult.rows[0].id, intent.actorId, intent.sessionId, JSON.stringify(intent)]
+                );
+            }
             await client.query('COMMIT');
             return {
                 draftId: String(insertResult.rows[0].id),

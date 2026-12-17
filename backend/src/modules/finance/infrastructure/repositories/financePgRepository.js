@@ -1,4 +1,5 @@
 import { findCollectibleInvoice } from '../../../billing/infrastructure/repositories/collectibleInvoice.js';
+import { inspectCollection, parseCollectionIntent } from '../../../billing/infrastructure/repositories/collectionIntent.js';
 
 const buildEstadoPagoCase = (alias = 'p', pagoAlias = 'pg') => `CASE
         WHEN COALESCE(${pagoAlias}.monto_pagado, 0) >= ${alias}.total THEN 'cancelado'
@@ -1451,7 +1452,7 @@ export const makeFinancePgRepository = ({ pool }) => ({
         return result.rows[0] ?? null;
     },
 
-    registerConsolidatedPayment: async ({ actorUserId, consolidatedInput }) => {
+    registerConsolidatedPayment: async ({ actorUserId, actorType, consolidatedInput }) => {
         const {
             orderPayments = [],
             totalCobrado,
@@ -1511,9 +1512,10 @@ export const makeFinancePgRepository = ({ pool }) => ({
             const archivoUrl = compObj.pdfUrl || null;
             let lockedInvoiceId;
             if (compObj.comprobanteId) {
+                const ids = orderPayments.map(item => item.orderId || item.pedido_id);
+                const fiscalTotal = Number(compObj.totalFiscal ?? totalNumRounded);
                 const invoice = await findCollectibleInvoice(client, {
-                    orderIds: orderPayments.map(item => item.orderId || item.pedido_id),
-                    recipient: emisorDoc, total: totalNumRounded, invoiceId: compObj.comprobanteId, type: compTipo
+                    orderIds: ids, recipient: emisorDoc, total: fiscalTotal, invoiceId: compObj.comprobanteId, type: compTipo
                 });
                 if (!invoice || invoice.serie !== sustentoSerie
                     || (compObj.tipo && compObj.tipo !== (compTipo === '01' ? 'factura' : 'boleta'))
@@ -1522,6 +1524,16 @@ export const makeFinancePgRepository = ({ pool }) => ({
                     || orderPayments.some(item => Number(item.descuento || 0) !== 0 || Number(item.descuento_aplicado || 0) !== 0)) {
                     await client.query('ROLLBACK');
                     return { validationError: 'El comprobante no coincide con el cobro o ya tiene un pago registrado.' };
+                }
+                const intent = parseCollectionIntent({
+                    ...consolidatedInput, sessionId: Number(consolidatedInput.sessionId ?? sesionCajaId),
+                    fecha_pago: fechaMov, cuenta_id: Number(cuentaResolution.cuentaId), totalCobrado: totalNumRounded
+                }, { id: actorUserId, tipo: actorType }, ids);
+                const current = intent && intent.sessionId === Number(sesionCajaId)
+                    ? await inspectCollection(client, intent, { lock: true, invoiceId: invoice.id }) : null;
+                if (!current || current.total !== fiscalTotal) {
+                    await client.query('ROLLBACK');
+                    return { validationError: 'La caja, los adelantos o los saldos cambiaron. Revise el cobro antes de continuar.' };
                 }
                 lockedInvoiceId = invoice.id;
             }
@@ -1648,6 +1660,10 @@ export const makeFinancePgRepository = ({ pool }) => ({
                 await client.query(
                     `UPDATE nl_comprobantes SET pago_id = $1 WHERE id = $2`,
                     [pagosRegistrados[0].id, lockedInvoiceId]
+                );
+                await client.query(
+                    'UPDATE nl_intentos_cobro_fiscal SET completado_at = NOW(), revision_requerida_at = NULL WHERE comprobante_id = $1 AND completado_at IS NULL',
+                    [lockedInvoiceId]
                 );
             }
 

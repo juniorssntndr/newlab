@@ -12,7 +12,8 @@ const files = [
     'migration_912_billing_delivery_safety.sql',
     'migration_913_billing_phase2.sql',
     'migration_923_comprobante_pedidos.sql',
-    'migration_946_factura_archivos.sql'
+    'migration_946_factura_archivos.sql',
+    'migration_948_invoice_collection_intents.sql'
 ];
 
 try {

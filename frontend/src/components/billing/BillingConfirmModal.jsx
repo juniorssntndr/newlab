@@ -43,7 +43,7 @@ const BillingConfirmModal = ({
         <Modal
             open={open}
             onClose={confirming ? undefined : onClose}
-            title={existingInvoice ? 'Confirmar cobro de factura aceptada' : 'Confirmar emisión'}
+            title={existingInvoice ? 'Confirmar cobro de comprobante aceptado' : 'Confirmar emisión'}
             size={lines ? 'lg' : undefined}
             footer={
                 <>
@@ -73,7 +73,7 @@ const BillingConfirmModal = ({
                         ) : (
                             <>
                                 <i className="bi bi-send-check-fill" aria-hidden="true" />
-                                {' '}{existingInvoice ? 'Registrar cobro sin emitir' : 'Confirmar y emitir'}
+                                {' '}{existingInvoice ? 'Registrar cobro sin emitir' : collectedToday != null ? 'Confirmar emisión y cobro' : 'Confirmar y emitir'}
                             </>
                         )}
                     </button>
@@ -149,6 +149,11 @@ const BillingConfirmModal = ({
                         <span>Total fiscal</span>
                         <span style={{ color: accentColor }}>{fmt(total)}</span>
                     </div>
+                    {collectedToday != null && total > collectedToday && (
+                        <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                            <span>Adelantos registrados</span><span>{fmt(total - collectedToday)}</span>
+                        </div>
+                    )}
                     {collectedToday != null && (
                         <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                             <span>Cobro de hoy</span><span>{fmt(collectedToday)}</span>
@@ -171,8 +176,10 @@ const BillingConfirmModal = ({
                     <i className="bi bi-info-circle-fill" aria-hidden="true" style={{ color: 'var(--color-primary)', marginTop: '1px', flexShrink: 0 }} />
                     <span>
                         {existingInvoice
-                            ? `Factura ${existingInvoice.serie}-${String(existingInvoice.correlativo).padStart(8, '0')} aceptada. Confirme solo si ya recibió el pago. No se emitirá otra factura.`
-                            : 'Al confirmar se enviará el comprobante a SUNAT y se reservará un correlativo. Esta acción no se puede deshacer inmediatamente.'}
+                            ? `${tipoLabel} ${existingInvoice.serie}-${String(existingInvoice.correlativo).padStart(8, '0')}. Confirme solo si ya recibió el pago. No se emitirá otro comprobante.`
+                            : collectedToday != null
+                                ? 'Confirme solo si ya recibió el pago. El cobro se registrará al aceptar SUNAT, incluso si se cierra esta pantalla, mientras la sesión y los saldos sigan vigentes.'
+                                : 'Al confirmar se enviará el comprobante a SUNAT y se reservará un correlativo. Esta acción no se puede deshacer inmediatamente.'}
                     </span>
                 </div>
             </div>

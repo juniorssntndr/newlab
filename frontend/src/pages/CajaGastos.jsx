@@ -1083,7 +1083,6 @@ const CajaGastos = () => {
     const [fiscalReview, setFiscalReview] = useState(null);
     const cobroBusy = useRef(false);
     const fiscalRequest = useRef(null);
-    const attemptedFiscalPayments = useRef(new Set());
 
     const pendingOrdersQuery = useFinanceAccountsQuery({
         filters: { search: pedidoSearch },
@@ -1651,7 +1650,12 @@ const CajaGastos = () => {
         try {
             setSyncingInvoiceId(invoiceId);
             const res = await syncInvoice({ invoiceId });
-            if (res.status === 'aceptado') toast.success('Comprobante aceptado por SUNAT.');
+            if (res.collection === 'collected') {
+                toast.success('Comprobante aceptado y cobro registrado.');
+                pendingOrdersQuery.refetch();
+                activeCashSessionQuery.refetch();
+            } else if (res.collection === 'review') toast.error('Comprobante aceptado. Revise la caja y el saldo antes de registrar el cobro.');
+            else if (res.status === 'aceptado') toast.success('Comprobante aceptado por SUNAT.');
             else if (res.status === 'rechazado') toast.error(res.message || 'Comprobante rechazado por SUNAT.');
             else toast(res.message || 'Pendiente de confirmación por SUNAT.');
             facturacionQuery.refetch();
@@ -2107,32 +2111,46 @@ const CajaGastos = () => {
             };
 
             // Emisión de UN SOLO comprobante electrónico si es Factura o Boleta
+            const metodoPago = createForm.tipo_fondo === 'caja'
+                ? 'efectivo'
+                : (createForm.sub_medio === 'yape_plin' ? 'yape_plin' : createForm.sub_medio === 'tarjeta' ? 'tarjeta' : 'transferencia');
+            const paymentContext = {
+                sessionId: Number(activeSession.id),
+                orderPayments: orderPayments.map(({ orderId, monto }) => ({ orderId: Number(orderId), monto })),
+                totalCobrado: totalCobrar, tipo_fondo: createForm.tipo_fondo, metodo: metodoPago,
+                cuenta_id: createForm.cuenta_id ? Number(createForm.cuenta_id) : null,
+                fecha_pago: createForm.fecha_movimiento || localDateInputValue(),
+                referencia: createForm.sustento_nota?.trim() || null,
+                attachment_urls: createForm.attachment_urls
+            };
             if (tipoCompCode !== '00') {
                 const primaryOrder = selectedOrdersForPayment[0];
-                if (orderPayments.some(({ monto, descuento }) => monto <= 0 || descuento > 0)) {
-                    throw new Error('Este cobro no coincide con el importe fiscal de todos los pedidos. Revisa los abonos y descuentos antes de emitir.');
+                if (orderPayments.some(({ monto, descuento, saldoOriginal }) => monto <= 0 || descuento > 0 || monto !== saldoOriginal)) {
+                    throw new Error('Para emitir, cobre el saldo completo de cada pedido sin descuentos adicionales.');
                 }
                 const payload = {
                     tipoComprobante: tipoCompCode,
                     orderIds: orderPayments.map(({ orderId }) => orderId),
+                    collectionIntent: paymentContext,
                     billingData: {
                         client: {
                             tipoDoc: tipoCompCode === '01' || fiscalRuc.length === 11 ? '6' : '1',
-                            numDoc: fiscalRuc || primaryOrder.clinica_dni || primaryOrder.clinica_ruc || '',
+                            numDoc: fiscalRuc || '00000000',
                             rznSocial: verifiedName || primaryOrder.clinica_razon_social || primaryOrder.clinica_nombre || 'Cliente'
-                        },
-                        mtoImpVenta: totalCobrar
+                        }
                     }
                 };
                 const inputKey = JSON.stringify([payload, orderPayments, createForm, activeSession.id, localDateInputValue()]);
                 if (!review) {
                     const preview = await previewInvoice({ orderId: primaryOrder.id, payload: { ...payload, forCollection: true }, headers: getHeaders() });
                     if (!preview?.revision) throw new Error('No se pudo verificar el detalle fiscal.');
-                    setFiscalReview({ preview, inputKey, collectedToday: totalCobrar });
+                    if (preview.collectedToday !== totalCobrar || !preview.accountId) throw new Error('Revise los saldos de Caja antes de emitir.');
+                    setFiscalReview({ preview, inputKey, collectedToday: preview.collectedToday });
                     return;
                 }
                 if (review.inputKey !== inputKey) throw new Error('Los datos cambiaron. Revisa el comprobante nuevamente.');
                 const previewRevision = review.preview.revision;
+                paymentContext.cuenta_id = review.preview.accountId;
                 if (fiscalRequest.current?.revision !== previewRevision) {
                     fiscalRequest.current = { revision: previewRevision, key: crypto.randomUUID() };
                 }
@@ -2144,10 +2162,9 @@ const CajaGastos = () => {
                 if (!invoice?.aceptacion_fiscal_confirmada || !invoice.id || !invoice.serie || !invoice.correlativo) {
                     const folio = invoice?.serie && invoice?.correlativo
                         ? ` ${invoice.serie}-${String(invoice.correlativo).padStart(8, '0')}` : '';
-                    throw new Error(`Emisión${folio} sin confirmar. En Facturación SUNAT → Comprobantes emitidos, use Consultar estado. No vuelva a emitir. No se registró el cobro.`);
+                    throw new Error(`Emisión${folio} sin confirmar. Use Consultar estado en Facturación SUNAT. El cobro se procesará al aceptar si la caja y el saldo siguen vigentes. No vuelva a emitir.`);
                 }
-                const id = String(invoice.id);
-                if (invoice.pago_id || attemptedFiscalPayments.current.has(id)) {
+                if (invoice.pago_id) {
                     throw new Error('Verifica en Caja si este comprobante ya tiene un cobro antes de volver a intentar.');
                 }
                 comprobanteInfo.serie = invoice.serie;
@@ -2156,14 +2173,10 @@ const CajaGastos = () => {
                 comprobanteInfo.pdfUrl = invoice.pdf_url || null;
                 comprobanteInfo.docIdentidad = review.preview.receptorDoc;
                 comprobanteInfo.razonSocial = review.preview.receptorName;
-                attemptedFiscalPayments.current.add(id);
+                comprobanteInfo.totalFiscal = review.preview.total;
                 fiscalPaymentAttempted = true;
             }
             toastId = toast.loading(`Registrando cobro de ${count} pedido(s)...`, { id: toastId });
-
-            const metodoPago = createForm.tipo_fondo === 'caja'
-                ? 'efectivo'
-                : (createForm.sub_medio === 'yape_plin' ? 'yape_plin' : createForm.sub_medio === 'tarjeta' ? 'tarjeta' : 'transferencia');
 
             const primaryProd = selectedOrdersForPayment[0]?.producto_principal || selectedOrdersForPayment[0]?.producto || 'Servicio técnico dental';
             const descripcionConsolidada = selectedOrdersForPayment.length === 1
@@ -2178,17 +2191,18 @@ const CajaGastos = () => {
             const cobroResult = await registerConsolidatedPaymentMutation.mutateAsync({
                 payload: {
                     orderPayments: orderPayments.map(p => ({
-                        orderId: p.orderId,
+                        orderId: Number(p.orderId),
                         monto: p.monto,
                         descuento: p.descuento,
                         motivo_descuento: p.motivo_descuento
                     })),
+                    sessionId: paymentContext.sessionId,
                     totalCobrado: totalCobrar,
-                    tipo_fondo: createForm.tipo_fondo,
-                    metodo: metodoPago,
-                    cuenta_id: createForm.cuenta_id || null,
-                    fecha_pago: createForm.fecha_movimiento || localDateInputValue(),
-                    referencia: createForm.sustento_nota?.trim() || null,
+                    tipo_fondo: paymentContext.tipo_fondo,
+                    metodo: paymentContext.metodo,
+                    cuenta_id: paymentContext.cuenta_id,
+                    fecha_pago: paymentContext.fecha_pago,
+                    referencia: paymentContext.referencia,
                     beneficiario: clientName,
                     descripcion: descripcionConsolidada,
                     attachment_urls: createForm.attachment_urls,
@@ -2289,6 +2303,9 @@ const CajaGastos = () => {
             setCreateForm(createDefaultForm(defaultCategory, { tipo: 'ingreso', tipo_fondo: 'banco' }));
         } catch (err) {
             if (err.payload?.code === 'FISCAL_RUC_VERIFICATION_FAILED') setFiscalLookup({ ruc: fiscalRuc, error: err.message });
+            if (review) {
+                await Promise.allSettled([pendingOrdersQuery.refetch(), activeCashSessionQuery.refetch()]);
+            }
             toast.error(fiscalPaymentAttempted
                 ? 'El comprobante fue emitido. Verifica en Caja si el cobro quedó registrado antes de repetirlo.'
                 : err.message || 'Error al registrar el cobro de pedidos.', { id: toastId });
@@ -2622,6 +2639,7 @@ const CajaGastos = () => {
                                                                 ? 'N° Operación POS / Lote (Opcional)'
                                                                 : 'N° Operación Bancaria BCP/BBVA (Opcional)'
                                                     }
+                                                    maxLength={120}
                                                     value={createForm.sustento_nota || ''}
                                                     onChange={(e) => setCreateForm(prev => ({ ...prev, sustento_nota: e.target.value }))}
                                                 />

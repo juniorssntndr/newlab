@@ -1,4 +1,5 @@
 import { hasFiscalAcceptance } from '../../../../infrastructure/apisperu/fiscalInvoicePolicy.js';
+import { resumeInvoiceCollection } from './resumeInvoiceCollection.js';
 ﻿import { logger } from '../../../../lib/logger.js';
 import { consultarEstadoSunat } from '../../../../services/apisperu.js';
 
@@ -20,7 +21,13 @@ export const syncOrRetryComprobante = async ({ pool, billingModule, comprobanteI
 
     const comp = compRes.rows[0];
 
-    if (comp.estado_sunat === 'anulado' || hasFiscalAcceptance(comp)) {
+    const accepted = async () => ({
+        comprobanteId: id, status: 'aceptado', collection: await resumeInvoiceCollection(pool, id)
+    });
+    if (hasFiscalAcceptance(comp)) {
+        return comp.pago_id ? { comprobanteId: id, status: 'aceptado', collection: null } : accepted();
+    }
+    if (comp.estado_sunat === 'anulado') {
         return { comprobanteId: id, status: comp.estado_sunat };
     }
 
@@ -38,6 +45,7 @@ export const syncOrRetryComprobante = async ({ pool, billingModule, comprobanteI
         result = await consultarEstadoSunat(pool, id);
     }
 
+    if (result.invoiceStatus === 'SENT') return accepted();
     return {
         comprobanteId: id,
         status: { SENT: 'aceptado', REJECTED: 'rechazado' }[result.invoiceStatus] || 'generado',
@@ -49,12 +57,18 @@ export const runBillingPassiveSyncCycle = async ({ pool, billingModule }) => {
     try {
         // Seleccionamos comprobantes en 'generado' o 'error' de hasta 3 días (plazo legal de SUNAT)
         const pendingRows = await pool.query(
-            `SELECT id, tipo_comprobante, serie, correlativo, estado_sunat, created_at
-             FROM nl_comprobantes
-             WHERE estado_sunat IN ('generado', 'error')
+            `SELECT c.id FROM nl_comprobantes c
+             WHERE (estado_sunat IN ('generado', 'error')
                AND (sent_at IS NOT NULL OR estado_sunat = 'error')
-               AND created_at >= NOW() - INTERVAL '3 days'
-             ORDER BY created_at ASC
+               AND created_at >= NOW() - INTERVAL '3 days')
+                OR (c.estado_sunat = 'aceptado' AND c.pago_id IS NULL
+                    AND COALESCE(c.accepted_at, c.updated_at, c.created_at) <= NOW() - INTERVAL '1 minute'
+                    AND EXISTS (SELECT 1 FROM nl_intentos_cobro_fiscal i
+                        JOIN nl_fin_sesiones_caja s ON s.id = i.sesion_id
+                        WHERE i.comprobante_id = c.id AND i.completado_at IS NULL AND i.revision_requerida_at IS NULL
+                          AND (s.reabierto_at IS NULL OR s.reabierto_at < i.creado_at)
+                          AND s.estado = 'abierta' AND s.fecha = (NOW() AT TIME ZONE 'America/Lima')::date))
+             ORDER BY c.updated_at ASC, c.id
              LIMIT 10`
         );
 
