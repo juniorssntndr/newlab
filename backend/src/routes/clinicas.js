@@ -286,6 +286,7 @@ router.delete('/:id', requireRole('admin'), async (req, res, next) => {
         if (clinicRes.rows[0]?.establecimiento_id) {
             await pool.query('UPDATE nl_crm_establecimientos SET activo = FALSE WHERE id = $1', [clinicRes.rows[0].establecimiento_id]);
         }
+        await pool.query('UPDATE nl_usuarios SET estado = $1 WHERE clinica_id = $2 AND tipo = $3', ['inactivo', req.params.id, 'cliente']);
         res.json({ message: 'Clínica desactivada' });
     } catch (err) { next(err); }
 });

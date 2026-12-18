@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { validateAndPersistClinicContact, ensureClinicEstablishment } from './clinicCrmIntegration.js';
+import { validateAndPersistClinicContact, ensureClinicEstablishment, syncMissingClinicEstablishments } from './clinicCrmIntegration.js';
 
 const fakeClient = ({ principal, linkedPhone } = {}) => ({
     calls: [],
@@ -43,4 +43,16 @@ test('ensureClinicEstablishment does not overwrite existing responsable_id with 
     assert.strictEqual(res.id, 42);
     assert.ok(capturedSql.includes('responsable_id=COALESCE(responsable_id, $10)'));
     assert.strictEqual(capturedParams[9], null);
+});
+
+test('syncMissingClinicEstablishments never reactivates inactive clinics', async () => {
+    const queries = [];
+    const pool = {
+        async query(sql) {
+            queries.push(sql);
+            return { rows: [] };
+        }
+    };
+    await syncMissingClinicEstablishments(pool);
+    assert.equal(queries.some((sql) => /UPDATE\s+nl_clinicas/i.test(sql) && /activo/i.test(sql)), false);
 });

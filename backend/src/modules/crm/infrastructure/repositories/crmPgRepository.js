@@ -334,6 +334,14 @@ export const makeCrmPgRepository = ({ pool }) => ({
                 clinicParams.push(id);
                 await pool.query(`UPDATE nl_clinicas SET ${clinicUpdates.join(', ')} WHERE establecimiento_id=$${clinicParams.length}`, clinicParams);
             }
+            if (Object.prototype.hasOwnProperty.call(input, 'activo') && input.activo === false) {
+                await pool.query(
+                    `UPDATE nl_usuarios SET estado = 'inactivo'
+                     WHERE tipo = 'cliente'
+                       AND clinica_id IN (SELECT id FROM nl_clinicas WHERE establecimiento_id = $1)`,
+                    [id]
+                );
+            }
         }
         return result.rows[0] || null;
     },
