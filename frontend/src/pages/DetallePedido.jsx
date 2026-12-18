@@ -592,6 +592,10 @@ const DetallePedido = () => {
     };
     const caseFiles = Array.isArray(pedido.archivos) ? pedido.archivos : [];
     const { intakeMode, notes: observationNotes } = parseIntakeFromObservaciones(pedido.observaciones);
+    const itemInstructionNotes = (Array.isArray(pedido.items) ? pedido.items : [])
+        .map((it) => String(it?.notas || '').trim())
+        .filter(Boolean);
+    const caseIndications = [...new Set([observationNotes, ...itemInstructionNotes].filter(Boolean))].join('\n');
     const intakeLabel = intakeMode ? (ORDER_INTAKE_LABELS[intakeMode] || intakeMode) : null;
     const intakeIcon = ORDER_INTAKE_MODES.find((mode) => mode.id === intakeMode)?.icon || 'bi-geo-alt';
     const rollbackOptions = ORDER_STATUS_FLOW.slice(0, Math.max(currentIdx, 0));
@@ -1444,8 +1448,8 @@ const DetallePedido = () => {
                                                 if (match) {
                                                     detalle = match[1];
                                                     initialIndications = match[2].trim();
-                                                } else if (observationNotes && (!rawDetalle || !rawDetalle.includes(observationNotes))) {
-                                                    initialIndications = observationNotes;
+                                                } else if (caseIndications && (!rawDetalle || !rawDetalle.includes(caseIndications))) {
+                                                    initialIndications = caseIndications;
                                                 }
                                             }
                                             const isLatest = i === 0;

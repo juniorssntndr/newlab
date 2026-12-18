@@ -233,9 +233,13 @@ export const makeOrderService = ({ orderRepository, repeatRepository, pool, shor
         });
 
         // Side effects
-        const cleanIndications = String(body?.observaciones || '')
+        const cleanObs = String(body?.observaciones || '')
             .replace(/^\[INGRESO:(digital|envio|recoleccion)\]\s*/i, '')
             .trim();
+        const itemNotes = (Array.isArray(items) ? items : [])
+            .map((it) => String(it?.notas || '').trim())
+            .filter(Boolean);
+        const cleanIndications = [...new Set([cleanObs, ...itemNotes].filter(Boolean))].join('\n');
         const initialTimelineComment = cleanIndications
             ? `Pedido creado\nIndicaciones: ${cleanIndications}`
             : 'Pedido creado';

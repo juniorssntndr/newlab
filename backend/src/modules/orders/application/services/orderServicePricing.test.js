@@ -244,11 +244,24 @@ test('createOrder stores cleaned indicaciones in the initial timeline entry', as
             paciente_nombre: 'Luis Diaz',
             fecha_entrega: '2026-12-20',
             observaciones: '[INGRESO:digital]',
+            items: [{ producto_id: 10, cantidad: 1, notas: 'Hombro vestibular más natural' }]
+        }
+    });
+
+    await orderService.createOrder({
+        user: { id: 10, tipo: 'cliente', clinica_id: 5 },
+        actorUserId: 10,
+        body: {
+            clinica_id: 5,
+            paciente_nombre: 'Pedro Ruiz',
+            fecha_entrega: '2026-12-20',
+            observaciones: '[INGRESO:digital]',
             items: [{ producto_id: 10, cantidad: 1 }]
         }
     });
 
-    assert.equal(timelineCalls.length, 2);
+    assert.equal(timelineCalls.length, 3);
     assert.equal(timelineCalls[0].comment, 'Pedido creado\nIndicaciones: Cuidar borde incisal y translucidez');
-    assert.equal(timelineCalls[1].comment, 'Pedido creado');
+    assert.equal(timelineCalls[1].comment, 'Pedido creado\nIndicaciones: Hombro vestibular más natural');
+    assert.equal(timelineCalls[2].comment, 'Pedido creado');
 });
