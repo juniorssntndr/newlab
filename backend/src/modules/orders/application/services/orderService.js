@@ -233,12 +233,19 @@ export const makeOrderService = ({ orderRepository, repeatRepository, pool, shor
         });
 
         // Side effects
+        const cleanIndications = String(body?.observaciones || '')
+            .replace(/^\[INGRESO:(digital|envio|recoleccion)\]\s*/i, '')
+            .trim();
+        const initialTimelineComment = cleanIndications
+            ? `Pedido creado\nIndicaciones: ${cleanIndications}`
+            : 'Pedido creado';
+
         await orderRepository.addTimelineEntry({
             orderId: created.pedido.id,
             previousStatus: null,
             nextStatus: 'pendiente',
             userId: actorUserId,
-            comment: 'Pedido creado'
+            comment: initialTimelineComment
         });
 
         await notifyLabAdmins(

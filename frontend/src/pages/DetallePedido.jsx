@@ -1242,12 +1242,6 @@ const DetallePedido = () => {
                                 {responsibleDisplayName}
                             </strong>
                         )}
-                        {observationNotes && !pedido.repeat_kind ? (
-                            <div className="pedido-detail-notes">
-                                <i className="bi bi-chat-left-text" aria-hidden="true"></i>
-                                <span>{observationNotes}</span>
-                            </div>
-                        ) : null}
                     </div>
                     ) : (
                     <div className="card pedido-detail-info">
@@ -1434,32 +1428,56 @@ const DetallePedido = () => {
                                         canDownloadEvidence={user?.tipo === 'admin'}
                                         hideReason={Boolean(repeatReasonAlreadyInTimeline)}
                                     />
-                                    {(historyExpanded ? timelineSorted : timelineSorted.slice(0, 1)).map((t, i) => {
-                                        const accion = resolveTimelineResponsible(t.accion || (t.estado_nuevo ? `Cambio a ${statusLabel(t.estado_nuevo)}` : 'Actualización'), responsables);
-                                        const detalle = resolveTimelineResponsible(t.detalle || t.comentario, responsables);
-                                        const isLatest = i === 0;
-                                        const timelineIcon = getTimelineIcon(t);
-                                        return (
-                                            <div key={i} className={`timeline-entry ${isLatest ? 'is-latest' : ''}`}>
-                                                <div className={`timeline-dot ${isLatest ? 'is-latest' : ''}`}>
-                                                    <i className={`bi ${timelineIcon}`}></i>
-                                                </div>
-                                                <div className="timeline-content">
-                                                    <div className="timeline-title-row">
-                                                        <div className="timeline-title">{accion}</div>
-                                                        {isLatest && <span className="timeline-latest-badge">Último cambio</span>}
+                                    {(() => {
+                                        const initialEntry = [...timelineSorted].reverse().find((entry) => !entry.estado_anterior && entry.estado_nuevo === 'pendiente');
+                                        const visibleEntries = historyExpanded ? timelineSorted : timelineSorted.slice(0, 1);
+                                        return visibleEntries.map((t, i) => {
+                                            const accion = resolveTimelineResponsible(t.accion || (t.estado_nuevo ? `Cambio a ${statusLabel(t.estado_nuevo)}` : 'Actualización'), responsables);
+                                            const rawDetalle = resolveTimelineResponsible(t.detalle || t.comentario, responsables);
+                                            const isInitialEntry = initialEntry != null && t === initialEntry;
+                                            let detalle = rawDetalle;
+                                            let initialIndications = null;
+                                            if (isInitialEntry) {
+                                                const match = typeof rawDetalle === 'string'
+                                                    ? rawDetalle.match(/^(Pedido creado)\s*(?:\n|—|-)\s*Indicaciones:\s*([\s\S]+)$/i)
+                                                    : null;
+                                                if (match) {
+                                                    detalle = match[1];
+                                                    initialIndications = match[2].trim();
+                                                } else if (observationNotes && (!rawDetalle || !rawDetalle.includes(observationNotes))) {
+                                                    initialIndications = observationNotes;
+                                                }
+                                            }
+                                            const isLatest = i === 0;
+                                            const timelineIcon = getTimelineIcon(t);
+                                            return (
+                                                <div key={t.id ?? i} className={`timeline-entry ${isLatest ? 'is-latest' : ''}`}>
+                                                    <div className={`timeline-dot ${isLatest ? 'is-latest' : ''}`}>
+                                                        <i className={`bi ${timelineIcon}`}></i>
                                                     </div>
-                                                    {detalle && <div className="timeline-detail">{detalle}</div>}
-                                                    <div className="timeline-meta">
-                                                        <i className="bi bi-calendar2-week"></i>
-                                                        <span>{new Date(t.created_at).toLocaleString('es-PE')}</span>
-                                                        <span aria-hidden="true">•</span>
-                                                        <span>{t.usuario_nombre || 'Sistema'}</span>
+                                                    <div className="timeline-content">
+                                                        <div className="timeline-title-row">
+                                                            <div className="timeline-title">{accion}</div>
+                                                            {isLatest && <span className="timeline-latest-badge">Último cambio</span>}
+                                                        </div>
+                                                        {detalle && <div className="timeline-detail">{detalle}</div>}
+                                                        {initialIndications ? (
+                                                            <div className="pedido-detail-notes" style={{ marginTop: '0.45rem', padding: '0.55rem 0.75rem', fontSize: '0.82rem' }}>
+                                                                <i className="bi bi-chat-left-text" aria-hidden="true"></i>
+                                                                <span style={{ whiteSpace: 'pre-wrap' }}>{initialIndications}</span>
+                                                            </div>
+                                                        ) : null}
+                                                        <div className="timeline-meta">
+                                                            <i className="bi bi-calendar2-week"></i>
+                                                            <span>{new Date(t.created_at).toLocaleString('es-PE')}</span>
+                                                            <span aria-hidden="true">•</span>
+                                                            <span>{t.usuario_nombre || 'Sistema'}</span>
+                                                        </div>
                                                     </div>
                                                 </div>
-                                            </div>
-                                        );
-                                    })}
+                                            );
+                                        });
+                                    })()}
                                 </div>
 
                                 {timelineSorted.length > 1 && !historyExpanded && (

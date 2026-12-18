@@ -202,3 +202,53 @@ test('orderService: createOrder handles express (+25%) and coupon discount stric
     assert.equal(resCombined.data.totals.igv, 35.08);
     assert.equal(resCombined.data.totals.subtotal + resCombined.data.totals.igv, 230.00, 'Subtotal + IGV must equal Total with exact cent precision');
 });
+
+test('createOrder stores cleaned indicaciones in the initial timeline entry', async () => {
+    const timelineCalls = [];
+    const orderService = makeOrderService({
+        orderRepository: {
+            async createOrder({ orderInput, totals }) {
+                return { pedido: { id: 888, codigo: 'PED-888', estado: 'pendiente', ...totals }, totals };
+            },
+            async addTimelineEntry(entry) { timelineCalls.push(entry); },
+            async getOrderById() { return null; },
+            async getActiveLabUsers() { return []; }
+        },
+        pool: {
+            async query(sql, params) {
+                if (sql.includes('SELECT id, precio_base FROM nl_productos')) {
+                    return { rows: [{ id: params[0], precio_base: '100.00' }] };
+                }
+                return { rows: [] };
+            }
+        }
+    });
+
+    await orderService.createOrder({
+        user: { id: 10, tipo: 'cliente', clinica_id: 5 },
+        actorUserId: 10,
+        body: {
+            clinica_id: 5,
+            paciente_nombre: 'Ana Torres',
+            fecha_entrega: '2026-12-20',
+            observaciones: '[INGRESO:recoleccion]\nCuidar borde incisal y translucidez',
+            items: [{ producto_id: 10, cantidad: 1 }]
+        }
+    });
+
+    await orderService.createOrder({
+        user: { id: 10, tipo: 'cliente', clinica_id: 5 },
+        actorUserId: 10,
+        body: {
+            clinica_id: 5,
+            paciente_nombre: 'Luis Diaz',
+            fecha_entrega: '2026-12-20',
+            observaciones: '[INGRESO:digital]',
+            items: [{ producto_id: 10, cantidad: 1 }]
+        }
+    });
+
+    assert.equal(timelineCalls.length, 2);
+    assert.equal(timelineCalls[0].comment, 'Pedido creado\nIndicaciones: Cuidar borde incisal y translucidez');
+    assert.equal(timelineCalls[1].comment, 'Pedido creado');
+});
