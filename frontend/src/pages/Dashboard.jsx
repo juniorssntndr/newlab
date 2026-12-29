@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useNavigate, useOutletContext } from 'react-router-dom';
 import { Chart as ChartJS, ArcElement, Tooltip, Legend, CategoryScale, LinearScale, BarElement } from 'chart.js';
 import { Bar } from 'react-chartjs-2';
 import { useAuth } from '../state/AuthContext.jsx';
@@ -195,18 +195,28 @@ const Dashboard = () => {
     const canAccessFinance = canAccessFinanceDashboard(user);
     const canAccessTesoreria = canAccessTreasury(user);
     const isTechnician = isTechnicianRole(user);
-    const [activeView, setActiveView] = useState('operativo');
-    const [financeView, setFinanceView] = useState('resumen');
-    const [strategicTopN, setStrategicTopN] = useState(5);
-    const [strategicMetric, setStrategicMetric] = useState('monto');
+    const { dashboardReturn, setDashboardReturn } = useOutletContext() ?? {};
+    const analysis = canAccessFinance && user?.id != null && dashboardReturn?.userId === user.id
+        ? dashboardReturn : null;
+    const [activeView, setActiveView] = useState(analysis ? 'financiero' : 'operativo');
+    const [financeView, setFinanceView] = useState(analysis?.financeView ?? 'resumen');
+    const [strategicTopN, setStrategicTopN] = useState(analysis?.strategicTopN ?? 5);
+    const [strategicMetric, setStrategicMetric] = useState(analysis?.strategicMetric ?? 'monto');
+    const expenseChartRef = useRef(null);
+    const restoreChart = useRef(Boolean(analysis));
     const [operativeView, setOperativeView] = useState('produccion');
     const [operativeRange, setOperativeRange] = useState('12m');
     const [orderMonth, setOrderMonth] = useState(null);
     const [showBiReport, setShowBiReport] = useState(false);
-    const [filters, setFilters] = useState({
+    const [filters, setFilters] = useState(() => analysis?.filters ?? {
         from: startOfMonthIso(),
         to: todayIso()
     });
+
+    const rememberExpenseAnalysis = (event) => {
+        if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        setDashboardReturn?.({ userId: user.id, financeView, strategicTopN, strategicMetric, filters });
+    };
 
     const financeRange = useMemo(() => ({
         from: filters.from,
@@ -221,6 +231,15 @@ const Dashboard = () => {
     const financeStats = dashboardFinanceQuery.data || null;
     const loading = dashboardStatsQuery.isLoading;
     const loadingFinance = dashboardFinanceQuery.isLoading && !dashboardFinanceQuery.data;
+
+    useEffect(() => {
+        if (!restoreChart.current || loading || loadingFinance) return;
+        const frame = requestAnimationFrame(() => {
+            restoreChart.current = false;
+            expenseChartRef.current?.scrollIntoView({ block: 'center' });
+        });
+        return () => cancelAnimationFrame(frame);
+    }, [loading, loadingFinance]);
 
     const kpis = stats?.kpis || {};
     const topProductoMes = stats?.top_producto_mes || null;
@@ -1013,7 +1032,7 @@ const Dashboard = () => {
                     <svg viewBox="0 0 200 200" className="dashboard-finance-expense-svg" aria-hidden="true">
                         <circle cx="100" cy="100" r="94" fill="none" stroke="var(--color-border)" strokeDasharray="3 4" />
                         {categories.map(({ categoria, color, path, to }) => (
-                            <Link key={categoria} to={to} tabIndex={-1} className="dashboard-finance-expense-slice">
+                            <Link key={categoria} to={to} onClick={rememberExpenseAnalysis} tabIndex={-1} className="dashboard-finance-expense-slice">
                                 <path d={path} fill={color} />
                             </Link>
                         ))}
@@ -1027,7 +1046,7 @@ const Dashboard = () => {
                 <ul className="dashboard-finance-expense-legend" aria-label="Desglose de gastos por categoría">
                     {categories.map(({ categoria, label, amount, percent, color, to }) => (
                         <li key={categoria}>
-                            <Link to={to} className="dashboard-finance-expense-category" aria-label={`Ver gastos de ${label}: ${amount}, ${percent}%`}>
+                            <Link to={to} onClick={rememberExpenseAnalysis} className="dashboard-finance-expense-category" aria-label={`Ver gastos de ${label}: ${amount}, ${percent}%`}>
                                 <span className="dashboard-finance-expense-dot" style={{ backgroundColor: color }} aria-hidden="true" />
                                 <span className="dashboard-finance-expense-name">{label}</span>
                                 <span className="dashboard-finance-expense-value">{amount}</span>
@@ -1330,7 +1349,7 @@ const Dashboard = () => {
                         )}
                     </div>
                 </div>
-                <div className="card dashboard-finance-chart-card">
+                <div className="card dashboard-finance-chart-card" ref={expenseChartRef}>
                     <div className="card-header"><h3 className="card-title">Gastos por categoría</h3></div>
                     <div className="dashboard-finance-chart-body">
                         {loadingFinance ? (
