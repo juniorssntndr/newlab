@@ -53,7 +53,8 @@ const calculateProjectedDailyFlow = (dailyNetFlows) => {
 };
 
 export const makeDashboardService = ({ dashboardRepository }) => ({
-    getStats: async () => {
+    getStats: async ({ role } = {}) => {
+        const canViewAmounts = role === 'admin' || role === 'socio';
         const [stats, porEstado, recientes] = await Promise.all([
             dashboardRepository.getStatsOverview(),
             dashboardRepository.listOrdersByStatus(),
@@ -109,6 +110,7 @@ export const makeDashboardService = ({ dashboardRepository }) => ({
             historico_operativo_12m: stats.historicoOperativo.rows.map((row) => ({
                 periodo: row.periodo,
                 pedidos: Number.parseInt(row.pedidos || 0, 10),
+                ...(canViewAmounts ? { generado: toNumber(row.generado) } : {}),
                 nuevos_clientes: Number.parseInt(row.nuevos_clientes || 0, 10)
             })),
             historico_top_producto_12m: stats.historicoTopProducto.rows.map((row) => ({
@@ -122,7 +124,9 @@ export const makeDashboardService = ({ dashboardRepository }) => ({
                 pedidos: Number.parseInt(row.pedidos || 0, 10)
             })),
             por_estado: porEstado,
-            recientes
+            recientes: canViewAmounts || role === 'operador'
+                ? recientes
+                : recientes.map(({ total, subtotal, ...order }) => order)
         };
     },
     getFinance: async ({ query }) => {

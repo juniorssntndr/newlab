@@ -201,6 +201,7 @@ const Dashboard = () => {
     const [strategicMetric, setStrategicMetric] = useState('monto');
     const [operativeView, setOperativeView] = useState('produccion');
     const [operativeRange, setOperativeRange] = useState('12m');
+    const [orderMonth, setOrderMonth] = useState(null);
     const [showBiReport, setShowBiReport] = useState(false);
     const [filters, setFilters] = useState({
         from: startOfMonthIso(),
@@ -235,6 +236,11 @@ const Dashboard = () => {
         1,
     );
     const historicoOperativo = stats?.historico_operativo_12m || [];
+    const selectedOrders = historicoOperativo.find(item => item.periodo === orderMonth) ?? historicoOperativo.at(-1);
+    const orderMonths = historicoOperativo.slice().reverse().map(({ periodo }) => ({
+        value: periodo,
+        label: new Date(periodo.slice(0, 7) + '-01T12:00:00').toLocaleDateString('es-PE', { month: 'long', year: 'numeric' })
+    }));
     const historicoTopProducto = stats?.historico_top_producto_12m || [];
     const historicoTopClinica = stats?.historico_top_clinica_12m || [];
     const finance = financeStats || {};
@@ -245,7 +251,6 @@ const Dashboard = () => {
     const estrategicosKpis = estrategicos?.kpis || {};
 
     const kpiCardsMesNumericos = [
-        { label: 'Pedidos del mes', value: kpis.pedidos_mes, icon: 'bi-box-seam-fill', detail: 'Registrados este mes', colorScheme: 'primary' },
         { label: 'Nuevos clientes con pedido', value: kpis.nuevos_clientes_mes, icon: 'bi-person-check-fill', detail: 'Clínicas nuevas con actividad', colorScheme: 'success' },
         { label: 'Reprocesos en el mes', value: kpis.retrocesos_mes, icon: 'bi-arrow-repeat', detail: 'Pedidos que volvieron de etapa', colorScheme: kpis.retrocesos_mes > 0 ? 'warning' : 'primary' }
     ];
@@ -1537,6 +1542,35 @@ const Dashboard = () => {
 
             {operativeView === 'resumen' && (
                 <>
+                    {selectedOrders && (
+                        <section className="card dashboard-stack dashboard-order-month" aria-labelledby="order-month-title">
+                            <div className="card-header dashboard-card-header">
+                                <div>
+                                    <h3 className="card-title" id="order-month-title">Pedidos por mes de registro</h3>
+                                    <p className="card-subtitle">Últimos 12 meses · Sin pedidos anulados</p>
+                                </div>
+                                <div className="dashboard-order-month-picker">
+                                    <CustomSelect
+                                        id="dashboard-order-month"
+                                        aria-label="Mes de registro de los pedidos"
+                                        value={selectedOrders.periodo}
+                                        options={orderMonths}
+                                        onChange={(_, value) => setOrderMonth(value)}
+                                    />
+                                </div>
+                            </div>
+                            <div className="grid dashboard-kpi-grid-liquid dashboard-order-month-cards" aria-live="polite" aria-atomic="true">
+                                {renderDashboardMetricCard({
+                                    label: 'Pedidos del mes', value: selectedOrders.pedidos,
+                                    icon: 'bi-box-seam-fill', detail: 'Registrados en el período', colorScheme: 'primary'
+                                }, 0)}
+                                {canAccessFinance && selectedOrders.generado != null && renderDashboardMetricCard({
+                                    label: 'Valor generado', value: formatCurrency(selectedOrders.generado),
+                                    icon: 'bi-cash-stack', detail: 'Incluye pedidos aún no cobrados', colorScheme: 'success'
+                                }, 1, { currency: true })}
+                            </div>
+                        </section>
+                    )}
                     <div className="card dashboard-stack">
                         <div className="card-header dashboard-card-header" style={{ marginBottom: '0.85rem' }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
@@ -1545,7 +1579,7 @@ const Dashboard = () => {
                                 </span>
                                 <div>
                                     <h3 className="card-title" style={{ margin: 0, fontSize: '0.95rem', fontWeight: 600 }}>Indicadores comerciales del mes</h3>
-                                    <p className="card-subtitle" style={{ margin: 0, fontSize: '0.78rem' }}>Separa métricas numéricas de los datos destacados del mes</p>
+                                    <p className="card-subtitle" style={{ margin: 0, fontSize: '0.78rem' }}>Datos del mes actual, independientemente del mes seleccionado</p>
                                 </div>
                             </div>
                         </div>
@@ -1565,7 +1599,7 @@ const Dashboard = () => {
                             </div>
                             <div>
                                 <div className="dashboard-summary-group-title">Métricas numéricas</div>
-                                <div className="grid dashboard-kpi-grid-liquid dashboard-kpi-grid-numeric dashboard-staggered-grid">
+                                <div className="grid dashboard-kpi-grid-liquid dashboard-kpi-grid-featured dashboard-staggered-grid">
                                     {kpiCardsMesNumericos.map((kpi, i) => (
                                         renderDashboardMetricCard(kpi, i, {
                                             className: 'animate-slide-up dashboard-kpi-card-numeric'

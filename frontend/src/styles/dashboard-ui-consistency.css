@@ -2334,3 +2334,25 @@
   }
 }
 
+.dashboard-order-month .dashboard-card-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.dashboard-order-month-picker {
+  width: min(100%, 14rem);
+}
+
+.dashboard-order-month .dashboard-order-month-cards {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+}
+
+@media (max-width: 600px) {
+  .dashboard-order-month-picker {
+    width: 100%;
+  }
+}
+

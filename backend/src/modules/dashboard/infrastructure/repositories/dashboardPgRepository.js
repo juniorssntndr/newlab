@@ -60,7 +60,7 @@ export const makeDashboardPgRepository = ({ pool }) => ({
                     COUNT(*) FILTER (WHERE estado = 'esperando_aprobacion') as esperando_aprobacion,
                     COUNT(*) FILTER (WHERE fecha_entrega < (CURRENT_TIMESTAMP AT TIME ZONE 'America/Lima')::date AND estado NOT IN ('terminado', 'enviado', 'anulado')) as retrasados,
                     COUNT(*) FILTER (WHERE estado IN ('terminado', 'enviado') AND DATE_TRUNC('month', created_at AT TIME ZONE 'America/Lima') = DATE_TRUNC('month', CURRENT_TIMESTAMP AT TIME ZONE 'America/Lima')) as terminados_mes,
-                    COUNT(*) FILTER (WHERE DATE_TRUNC('month', created_at AT TIME ZONE 'America/Lima') = DATE_TRUNC('month', CURRENT_TIMESTAMP AT TIME ZONE 'America/Lima')) as pedidos_mes,
+                    COUNT(*) FILTER (WHERE estado <> 'anulado' AND DATE_TRUNC('month', created_at AT TIME ZONE 'America/Lima') = DATE_TRUNC('month', CURRENT_TIMESTAMP AT TIME ZONE 'America/Lima')) as pedidos_mes,
                     COUNT(*) FILTER (WHERE fecha_entrega = (CURRENT_TIMESTAMP AT TIME ZONE 'America/Lima')::date AND estado NOT IN ('terminado', 'enviado', 'anulado')) as entregas_hoy,
                     COUNT(*) FILTER (WHERE estado = 'terminado') as listos_despacho
                 FROM nl_pedidos
@@ -125,9 +125,11 @@ export const makeDashboardPgRepository = ({ pool }) => ({
                     FROM generate_series(0, 11) as gs(n)
                 ),
                 pedidos AS (
-                    SELECT DATE_TRUNC('month', created_at AT TIME ZONE 'America/Lima')::date as periodo, COUNT(*) as pedidos
+                    SELECT DATE_TRUNC('month', created_at AT TIME ZONE 'America/Lima')::date as periodo,
+                           COUNT(*) as pedidos, SUM(total) as generado
                     FROM nl_pedidos
-                    WHERE created_at >= DATE_TRUNC('month', CURRENT_TIMESTAMP AT TIME ZONE 'America/Lima') - INTERVAL '11 months'
+                    WHERE estado <> 'anulado'
+                      AND created_at >= ((DATE_TRUNC('month', CURRENT_TIMESTAMP AT TIME ZONE 'America/Lima') - INTERVAL '11 months') AT TIME ZONE 'America/Lima')
                     GROUP BY 1
                 ),
                 nuevos_clientes AS (
@@ -142,8 +144,9 @@ export const makeDashboardPgRepository = ({ pool }) => ({
                     GROUP BY 1
                 )
                 SELECT
-                    m.periodo,
+                    TO_CHAR(m.periodo, 'YYYY-MM-DD') as periodo,
                     COALESCE(p.pedidos, 0) as pedidos,
+                    COALESCE(p.generado, 0) as generado,
                     COALESCE(nc.nuevos_clientes, 0) as nuevos_clientes
                 FROM meses m
                 LEFT JOIN pedidos p ON p.periodo = m.periodo

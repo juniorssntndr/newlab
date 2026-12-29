@@ -6,10 +6,10 @@ import { dashboardKeys } from './dashboardKeys.js';
 const DASHBOARD_STATS_STALE_TIME = 15 * 1000;
 
 export const useDashboardStatsQuery = () => {
-    const { getHeaders } = useAuth();
+    const { getHeaders, user } = useAuth();
 
     return useQuery({
-        queryKey: dashboardKeys.stats(),
+        queryKey: [...dashboardKeys.stats(), user?.tipo, user?.id],
         queryFn: () => fetchDashboardStats({ headers: getHeaders() }),
         staleTime: DASHBOARD_STATS_STALE_TIME,
         refetchOnWindowFocus: true,
