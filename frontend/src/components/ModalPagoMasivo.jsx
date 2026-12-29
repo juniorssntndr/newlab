@@ -5,6 +5,8 @@ import CustomSelect from './CustomSelect.jsx';
 import { toast } from 'react-hot-toast';
 import { useFinanceAccountStateQuery } from '../modules/finance/queries/useFinanceAccountStateQuery.js';
 import { useRegisterBulkPaymentMutation } from '../modules/finance/mutations/useRegisterBulkPaymentMutation.js';
+import { useEmpresaFiscalQuery } from '../modules/billing/queries/useEmpresaFiscalQuery.js';
+import { openPendingStatementPrint } from '../utils/pendingStatementPrint.js';
 import '../styles/modal-pago-masivo.css';
 
 const formatCurrency = (value) => {
@@ -34,6 +36,7 @@ export const ModalPagoMasivo = ({ clinica, open, onClose, onPaymentSuccess }) =>
 
     const estadoCuentaQuery = useFinanceAccountStateQuery(clinica?.id, { enabled: open && Boolean(clinica?.id) });
     const registerBulkPaymentMutation = useRegisterBulkPaymentMutation();
+    const { data: empresaFiscal } = useEmpresaFiscalQuery();
 
     const estadoCuenta = estadoCuentaQuery.data || null;
     const loading = estadoCuentaQuery.isFetching && !estadoCuenta;
@@ -70,7 +73,7 @@ export const ModalPagoMasivo = ({ clinica, open, onClose, onPaymentSuccess }) =>
         }
 
         if (estadoCuenta && montoNum > estadoCuenta.saldo_total_pendiente) {
-            toast.error('El monto no puede superar la deuda total pendiente');
+            toast.error('El monto no puede superar el total pendiente');
             return;
         }
 
@@ -129,19 +132,48 @@ export const ModalPagoMasivo = ({ clinica, open, onClose, onPaymentSuccess }) =>
             icon="bi-wallet2"
             size="2xl"
             footer={
-                <>
-                    <button type="button" className="btn btn-secondary" onClick={onClose} disabled={submitting}>
-                        Cancelar
-                    </button>
+                <div className="bulk-pay-footer">
                     <button
                         type="button"
-                        className="btn btn-primary"
-                        onClick={handleSubmit}
-                        disabled={submitting || !estadoCuenta || !hasDebt || !montoTotal}
+                        className="btn btn-secondary"
+                        onClick={() => {
+                            const opened = openPendingStatementPrint({
+                                clinica: {
+                                    ...clinica,
+                                    clinica_nombre: estadoCuenta?.clinica_nombre || clinica?.nombre,
+                                    clinica_razon_social: estadoCuenta?.clinica_razon_social,
+                                    clinica_ruc: estadoCuenta?.clinica_ruc || clinica?.ruc,
+                                    clinica_dni: estadoCuenta?.clinica_dni,
+                                    clinica_telefono: estadoCuenta?.clinica_telefono || clinica?.telefono,
+                                    clinica_direccion: estadoCuenta?.clinica_direccion || clinica?.direccion,
+                                    clinica_contacto: estadoCuenta?.clinica_contacto
+                                },
+                                pedidos: estadoCuenta?.pedidos_pendientes || [],
+                                empresaFiscal
+                            });
+                            if (!opened) {
+                                toast.error('No se pudo abrir la ventana de impresión. Verifica el bloqueador de ventanas emergentes.');
+                            }
+                        }}
+                        disabled={loading || !estadoCuenta || !estadoCuenta.pedidos_pendientes?.length}
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
                     >
-                        {submitting ? 'Procesando...' : 'Registrar Pago Global'}
+                        <i className="bi bi-printer" aria-hidden="true" /> Imprimir Resumen
                     </button>
-                </>
+                    <div className="bulk-pay-footer-actions">
+                        <button type="button" className="btn btn-secondary" onClick={onClose} disabled={submitting}>
+                            Cancelar
+                        </button>
+                        <button
+                            type="button"
+                            className="btn btn-primary"
+                            onClick={handleSubmit}
+                            disabled={submitting || !estadoCuenta || !hasDebt || !montoTotal}
+                        >
+                            {submitting ? 'Procesando...' : 'Registrar Pago Global'}
+                        </button>
+                    </div>
+                </div>
             }
         >
             {loading || !estadoCuenta ? (
@@ -154,8 +186,8 @@ export const ModalPagoMasivo = ({ clinica, open, onClose, onPaymentSuccess }) =>
                         <div className="bulk-pay-summary">
                             <div>
                                 <p className="bulk-pay-summary-label">
-                                    <i className="bi bi-exclamation-circle" aria-hidden="true" />
-                                    Deuda total pendiente
+                                    <i className="bi bi-clock-history" aria-hidden="true" />
+                                    Total pendiente
                                 </p>
                                 <p className={`bulk-pay-summary-amount${hasDebt ? ' is-debt' : ''}`}>
                                     {formatCurrency(estadoCuenta.saldo_total_pendiente)}
@@ -163,7 +195,7 @@ export const ModalPagoMasivo = ({ clinica, open, onClose, onPaymentSuccess }) =>
                             </div>
                             <div className="bulk-pay-summary-meta">
                                 <span className="badge badge-warning">
-                                    {estadoCuenta.pedidos_pendientes.length} pedidos sin cancelar
+                                    {estadoCuenta.pedidos_pendientes.length} pedidos pendientes
                                 </span>
                             </div>
                         </div>
@@ -176,14 +208,21 @@ export const ModalPagoMasivo = ({ clinica, open, onClose, onPaymentSuccess }) =>
                                             <th>Pedido</th>
                                             <th>Fecha</th>
                                             <th className="bulk-pay-num">Total</th>
-                                            <th className="bulk-pay-num">Saldo deudor</th>
+                                            <th className="bulk-pay-num">Saldo pendiente</th>
                                         </tr>
                                     </thead>
                                     <tbody>
                                         {estadoCuenta.pedidos_pendientes.map((pd) => (
                                             <tr key={pd.id}>
-                                                <td className="bulk-pay-code"><strong>{pd.codigo}</strong></td>
-                                                <td>{formatDate(pd.created_at)}</td>
+                                                <td className="bulk-pay-code">
+                                                    <strong>{pd.codigo}</strong>
+                                                    {pd.paciente_nombre ? (
+                                                        <span className="bulk-pay-order-sub" title={pd.paciente_nombre}>
+                                                            {pd.paciente_nombre}
+                                                        </span>
+                                                    ) : null}
+                                                </td>
+                                                <td>{formatDate(pd.fecha || pd.fecha_entrega || pd.created_at)}</td>
                                                 <td className="bulk-pay-num">{formatCurrency(pd.total)}</td>
                                                 <td className="bulk-pay-num is-debt">{formatCurrency(pd.saldo)}</td>
                                             </tr>
@@ -194,7 +233,7 @@ export const ModalPagoMasivo = ({ clinica, open, onClose, onPaymentSuccess }) =>
                         ) : (
                             <div className="bulk-pay-empty">
                                 <i className="bi bi-check-circle bulk-pay-empty-icon" aria-hidden="true" />
-                                <p className="bulk-pay-empty-text">Esta clínica no tiene deudas pendientes.</p>
+                                <p className="bulk-pay-empty-text">Esta clínica no tiene pedidos pendientes de pago.</p>
                             </div>
                         )}
                     </section>

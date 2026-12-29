@@ -7,6 +7,8 @@ import { useFinanceCatalogsQuery } from '../modules/finance/queries/useFinanceCa
 import { useCobranzasOverviewQuery } from '../modules/finance/queries/useCobranzasOverviewQuery.js';
 import { useClinicDebtDetailQuery } from '../modules/finance/queries/useClinicDebtDetailQuery.js';
 import { useRegisterBulkPaymentMutation } from '../modules/finance/mutations/useRegisterBulkPaymentMutation.js';
+import { useEmpresaFiscalQuery } from '../modules/billing/queries/useEmpresaFiscalQuery.js';
+import { openPendingStatementPrint } from '../utils/pendingStatementPrint.js';
 import CustomSelect from '../components/CustomSelect.jsx';
 import '../styles/modal-pago-masivo.css';
 
@@ -79,6 +81,7 @@ const Finanzas = () => {
     const cobranzasOverviewQuery = useCobranzasOverviewQuery(activeTab === 'cobranzas');
     const financeCatalogsQuery = useFinanceCatalogsQuery();
     const registerBulkPaymentMutation = useRegisterBulkPaymentMutation();
+    const { data: empresaFiscal } = useEmpresaFiscalQuery();
 
     const activeClinicIdForDetail = selectedClinicForBulkPayment?.clinica_id || selectedClinicForDebt?.clinica_id;
     const clinicDebtDetailQuery = useClinicDebtDetailQuery(
@@ -145,7 +148,7 @@ const Finanzas = () => {
                 fullyPaidCount: 0,
                 partialPaidCount: 0,
                 isExceeded: true,
-                description: `⚠️ El monto ingresado (${formatCurrency(entered)}) supera la deuda total pendiente (${formatCurrency(totalDeudaRounded)}). No se contemplan sobrepagos.`
+                description: `⚠️ El monto ingresado (${formatCurrency(entered)}) supera el total pendiente (${formatCurrency(totalDeudaRounded)}). No se contemplan sobrepagos.`
             };
         }
 
@@ -167,7 +170,7 @@ const Finanzas = () => {
 
         let text = '';
         if (fullyPaid === pendingOrdersForBulk.length && remaining >= 0) {
-            text = `Este pago cancelará el 100% de la deuda (${fullyPaid} pedidos completos).`;
+            text = `Este pago cancelará el 100% del saldo pendiente (${fullyPaid} pedidos completos).`;
         } else if (fullyPaid > 0 && partialPaid > 0) {
             text = `Este pago cancelará ${fullyPaid} pedido(s) y abonará parcialmente a 1 pedido (del más antiguo al más nuevo).`;
         } else if (fullyPaid > 0) {
@@ -202,7 +205,7 @@ const Finanzas = () => {
         const montoRounded = Math.round(montoNum * 100) / 100;
 
         if (montoRounded > totalDeudaRounded) {
-            toast.error(`El monto ingresado (${formatCurrency(montoRounded)}) supera la deuda total adeudada (${formatCurrency(totalDeudaRounded)}). No se contemplan sobrepagos.`);
+            toast.error(`El monto ingresado (${formatCurrency(montoRounded)}) supera el total pendiente (${formatCurrency(totalDeudaRounded)}). No se contemplan sobrepagos.`);
             return;
         }
 
@@ -872,22 +875,46 @@ const Finanzas = () => {
                 icon="bi-wallet2"
                 size="xl"
                 footer={(
-                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+                    <div className="bulk-pay-footer">
                         <button
                             type="button"
                             className="btn btn-secondary"
-                            onClick={() => setSelectedClinicForBulkPayment(null)}
+                            onClick={() => {
+                                const opened = openPendingStatementPrint({
+                                    clinica: {
+                                        ...selectedClinicForBulkPayment,
+                                        ...(rawClinicDebt.clinica || {})
+                                    },
+                                    pedidos: pendingOrdersForBulk,
+                                    saldosFavor: Array.isArray(rawClinicDebt.saldos_favor) ? rawClinicDebt.saldos_favor : [],
+                                    empresaFiscal
+                                });
+                                if (!opened) {
+                                    toast.error('No se pudo abrir la ventana de impresión. Verifica el bloqueador de ventanas emergentes.');
+                                }
+                            }}
+                            disabled={clinicDebtDetailQuery.isLoading || pendingOrdersForBulk.length === 0}
+                            style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
                         >
-                            Cancelar
+                            <i className="bi bi-printer" aria-hidden="true" /> Imprimir Resumen
                         </button>
-                        <button
-                            type="button"
-                            className="btn btn-primary"
-                            onClick={handleRegisterBulkPayment}
-                            disabled={registerBulkPaymentMutation.isPending || pendingOrdersForBulk.length === 0 || cascadeSimulation.isExceeded}
-                        >
-                            {registerBulkPaymentMutation.isPending ? 'Procesando...' : 'Registrar Pago Global'}
-                        </button>
+                        <div className="bulk-pay-footer-actions">
+                            <button
+                                type="button"
+                                className="btn btn-secondary"
+                                onClick={() => setSelectedClinicForBulkPayment(null)}
+                            >
+                                Cancelar
+                            </button>
+                            <button
+                                type="button"
+                                className="btn btn-primary"
+                                onClick={handleRegisterBulkPayment}
+                                disabled={registerBulkPaymentMutation.isPending || pendingOrdersForBulk.length === 0 || cascadeSimulation.isExceeded}
+                            >
+                                {registerBulkPaymentMutation.isPending ? 'Procesando...' : 'Registrar Pago Global'}
+                            </button>
+                        </div>
                     </div>
                 )}
             >
@@ -902,8 +929,8 @@ const Finanzas = () => {
                             <div className="bulk-pay-summary">
                                 <div>
                                     <span className="bulk-pay-summary-label">
-                                        <i className="bi bi-exclamation-octagon" aria-hidden="true" />
-                                        Deuda total pendiente
+                                        <i className="bi bi-clock-history" aria-hidden="true" />
+                                        Total pendiente
                                     </span>
                                     <div className="bulk-pay-summary-amount is-debt">
                                         {formatCurrency(selectedClinicForBulkPayment?.total_deuda)}
@@ -911,7 +938,7 @@ const Finanzas = () => {
                                 </div>
                                 <div className="bulk-pay-summary-meta">
                                     <span className="badge badge-secondary">
-                                        {pendingOrdersForBulk.length} pedidos sin cancelar
+                                        {pendingOrdersForBulk.length} pedidos pendientes
                                     </span>
                                 </div>
                             </div>
@@ -923,7 +950,7 @@ const Finanzas = () => {
                                             <th>Pedido</th>
                                             <th>Fecha</th>
                                             <th className="bulk-pay-num">Total</th>
-                                            <th className="bulk-pay-num">Saldo Deudor</th>
+                                            <th className="bulk-pay-num">Saldo pendiente</th>
                                         </tr>
                                     </thead>
                                     <tbody>
@@ -936,8 +963,15 @@ const Finanzas = () => {
                                         ) : (
                                             pendingOrdersForBulk.map((p) => (
                                                 <tr key={p.id}>
-                                                    <td className="bulk-pay-code"><strong>{p.codigo}</strong></td>
-                                                    <td>{formatDateShort(p.fecha_entrega || p.created_at)}</td>
+                                                    <td className="bulk-pay-code">
+                                                        <strong>{p.codigo}</strong>
+                                                        {p.paciente_nombre ? (
+                                                            <span className="bulk-pay-order-sub" title={p.paciente_nombre}>
+                                                                {p.paciente_nombre}
+                                                            </span>
+                                                        ) : null}
+                                                    </td>
+                                                    <td>{formatDateShort(p.fecha || p.fecha_entrega || p.created_at)}</td>
                                                     <td className="bulk-pay-num">{formatCurrency(p.total)}</td>
                                                     <td className="bulk-pay-num is-debt"><strong>{formatCurrency(p.saldo)}</strong></td>
                                                 </tr>

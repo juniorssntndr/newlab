@@ -321,7 +321,13 @@ export const makeFinanceService = ({ financeRepository }) => ({
             data: {
                 clinica_id: clinica.id,
                 clinica_nombre: clinica.nombre,
-                clinica_ruc: clinica.ruc,
+                clinica_razon_social: clinica.razon_social || null,
+                clinica_ruc: clinica.ruc || null,
+                clinica_dni: clinica.dni || null,
+                clinica_telefono: clinica.telefono || null,
+                clinica_email: clinica.email || null,
+                clinica_direccion: clinica.direccion || null,
+                clinica_contacto: clinica.contacto_nombre || null,
                 saldo_total_pendiente: saldoTotalPendiente,
                 pedidos_pendientes: pedidosPendientes
             }
@@ -696,6 +702,7 @@ export const makeFinanceService = ({ financeRepository }) => ({
             ok: true,
             status: 200,
             data: {
+                clinica: data.clinica || null,
                 pedidos_pendientes: data.pedidos_pendientes.map((p) => ({
                     ...p,
                     total: parseFloat(p.total || 0),

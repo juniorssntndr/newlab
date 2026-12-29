@@ -690,12 +690,37 @@ export const makeFinancePgRepository = ({ pool }) => ({
         }
     },
     getClinicById: async ({ clinicaId }) => {
-        const result = await pool.query('SELECT id, nombre, ruc FROM nl_clinicas WHERE id = $1', [clinicaId]);
+        const result = await pool.query(
+            'SELECT id, nombre, razon_social, ruc, dni, telefono, email, direccion, contacto_nombre FROM nl_clinicas WHERE id = $1',
+            [clinicaId]
+        );
         return result.rows[0] || null;
     },
     listPendingOrdersByClinic: async ({ clinicaId }) => {
         const result = await pool.query(
-            `SELECT p.id, p.codigo, p.created_at, p.paciente_nombre, p.total,
+            `SELECT p.id, p.codigo, p.fecha, p.fecha_entrega, p.created_at, p.estado, p.paciente_nombre, p.total,
+                    (
+                      SELECT pr.nombre
+                      FROM nl_pedido_items pi
+                      JOIN nl_productos pr ON pi.producto_id = pr.id
+                      WHERE pi.pedido_id = p.id
+                      ORDER BY pi.id ASC
+                      LIMIT 1
+                    ) as producto_principal,
+                    (
+                      SELECT pi.piezas_dentales
+                      FROM nl_pedido_items pi
+                      WHERE pi.pedido_id = p.id
+                      ORDER BY pi.id ASC
+                      LIMIT 1
+                    ) as producto_piezas,
+                    (
+                      SELECT COALESCE(pi.cantidad, cardinality(pi.piezas_dentales), 1)
+                      FROM nl_pedido_items pi
+                      WHERE pi.pedido_id = p.id
+                      ORDER BY pi.id ASC
+                      LIMIT 1
+                    ) as producto_cantidad,
                     COALESCE(pg.monto_pagado, 0) as monto_pagado,
                     (p.total - COALESCE(pg.monto_pagado, 0)) as saldo
              FROM nl_pedidos p
@@ -704,7 +729,7 @@ export const makeFinancePgRepository = ({ pool }) => ({
                  FROM nl_pagos
                  GROUP BY pedido_id
              ) pg ON pg.pedido_id = p.id
-             WHERE p.clinica_id = $1 AND (p.total - COALESCE(pg.monto_pagado, 0)) > 0
+             WHERE p.clinica_id = $1 AND p.estado != 'anulado' AND (p.total - COALESCE(pg.monto_pagado, 0)) > 0
              ORDER BY p.created_at ASC`,
             [clinicaId]
         );
@@ -1400,22 +1425,46 @@ export const makeFinancePgRepository = ({ pool }) => ({
         return result.rows;
     },
     getClinicDebtDetail: async ({ clinicaId }) => {
-        const [ordersRes, saldosFavorRes] = await Promise.all([
+        const [ordersRes, saldosFavorRes, clinicaRes] = await Promise.all([
             pool.query(
                 `SELECT
                     p.id,
                     p.codigo,
                     p.paciente_nombre,
+                    p.fecha,
                     p.fecha_entrega,
                     p.created_at,
+                    p.estado,
                     p.total,
+                    (
+                      SELECT pr.nombre
+                      FROM nl_pedido_items pi
+                      JOIN nl_productos pr ON pi.producto_id = pr.id
+                      WHERE pi.pedido_id = p.id
+                      ORDER BY pi.id ASC
+                      LIMIT 1
+                    ) as producto_principal,
+                    (
+                      SELECT pi.piezas_dentales
+                      FROM nl_pedido_items pi
+                      WHERE pi.pedido_id = p.id
+                      ORDER BY pi.id ASC
+                      LIMIT 1
+                    ) as producto_piezas,
+                    (
+                      SELECT COALESCE(pi.cantidad, cardinality(pi.piezas_dentales), 1)
+                      FROM nl_pedido_items pi
+                      WHERE pi.pedido_id = p.id
+                      ORDER BY pi.id ASC
+                      LIMIT 1
+                    ) as producto_cantidad,
                     COALESCE(SUM(pg.monto), 0) as pagado,
                     p.total - COALESCE(SUM(pg.monto), 0) as saldo,
                     CURRENT_DATE - COALESCE(p.fecha_entrega, p.created_at::date) as dias_antiguedad
                 FROM nl_pedidos p
                 LEFT JOIN nl_pagos pg ON pg.pedido_id = p.id
                 WHERE p.clinica_id = $1 AND p.estado != 'anulado'
-                GROUP BY p.id, p.codigo, p.paciente_nombre, p.fecha_entrega, p.created_at, p.total
+                GROUP BY p.id, p.codigo, p.paciente_nombre, p.fecha, p.fecha_entrega, p.created_at, p.estado, p.total
                 HAVING (p.total - COALESCE(SUM(pg.monto), 0)) > 0.01
                 ORDER BY p.fecha_entrega ASC, p.created_at ASC`,
                 [clinicaId]
@@ -1427,10 +1476,17 @@ export const makeFinancePgRepository = ({ pool }) => ({
                  WHERE p.clinica_id = $1 AND p.es_saldo_favor = TRUE AND p.saldo_disponible > 0
                  ORDER BY p.fecha_pago DESC`,
                 [clinicaId]
+            ),
+            pool.query(
+                `SELECT id, nombre, razon_social, ruc, dni, telefono, email, direccion, contacto_nombre
+                 FROM nl_clinicas
+                 WHERE id = $1`,
+                [clinicaId]
             )
         ]);
 
         return {
+            clinica: clinicaRes.rows[0] || null,
             pedidos_pendientes: ordersRes.rows,
             saldos_favor: saldosFavorRes.rows
         };
